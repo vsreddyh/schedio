@@ -356,3 +356,5 @@ This project is licensed under the GNU Affero General Public License v3.0. See t
 ## Contact
 
 Have questions? Reach us at [teamschedio@gmail.com](mailto:teamschedio@gmail.com).
+
+<!-- opencode-review smoke test: verifies Agento workflow posts on small Schedio PRs -->
