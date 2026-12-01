@@ -26,9 +26,36 @@ require('dotenv').config();
 app.use(bodyParser.json());
 
 // Escape user input before embedding it in a RegExp (prevents 500s on
-// characters like `(` and ReDoS on unindexed scans).
+// characters like `(` and ReDoS on unindexed scans). Covers every regex
+// metacharacter — notably `$` and `\`, which previously slipped through and
+// broke anchored patterns (mid-pattern `$` anchors, `\b` becomes a
+// word-boundary instead of a literal backslash). Shared by the autocomplete
+// suggesters and the email lookup below, which had the same latent bug.
 const escapeRegExp = (s) =>
-    String(s ?? '').replace(/[!@%^*()_\-=\[\]{}|;':",.<>\/?~`+&#+]/g, '\\$&');
+    String(s ?? '').replace(/[!@%^*()_\-=\[\]{}|;':",.<>\/?~`+&#+\\$]/g, '\\$&');
+
+// Email identity is case-insensitive (#180: users get bitten by caps from
+// autofill, and mailbox providers treat addresses case-insensitively in
+// practice). Normalize fresh input to lowercase, and resolve stored rows
+// case-insensitively so accounts created before normalization still match.
+const normalizeEmail = (value) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : '';
+
+// Exact normalized match first (keeps behavior identical for normalized
+// rows), falling back to an anchored case-insensitive match for legacy
+// mixed-case rows. Returns an array like Model.find().
+const findByEmailCaseInsensitive = async (model, email, select) => {
+    const normalized = normalizeEmail(email);
+    const run = (filter) => {
+        const query = model.find(filter);
+        return select ? query.select(select) : query;
+    };
+    const exact = await run({ email_address: normalized });
+    if (exact.length !== 0) return exact;
+    return run({
+        email_address: new RegExp(`^${escapeRegExp(normalized)}$`, 'i'),
+    });
+};
 
 // Base app URL used for absolute links (mailer buttons, etc.). Must be a
 // full https:// origin in split deployments so CORS + email links work.
@@ -206,13 +233,18 @@ const signup_college = async (req, res) => {
 
 //LINK-MAILER
 const signup = async (req, res) => {
-    const { username } = req.body; // takes email from request
+    // takes email from request; normalized so Abc@x.com and abc@x.com are
+    // the same identity (#180) and stored lowercase going forward.
+    const username = normalizeEmail(req.body && req.body.username);
+    if (!username) {
+        return res.status(400).json({ error: 'Email required' });
+    }
 
     //checks if user exists already
     async function checkStudent(mail) {
-        const Students = await Student.find({ email_address: mail }); //represents students
-        const result = await college.find({ email_address: mail });
-        const recruiters = await recruiter.find({ email_address: mail });
+        const Students = await findByEmailCaseInsensitive(Student, mail); //represents students
+        const result = await findByEmailCaseInsensitive(college, mail);
+        const recruiters = await findByEmailCaseInsensitive(recruiter, mail);
         if (Students.length !== 0) {
             return null; // User found
         } else if (recruiters.length !== 0) {
@@ -291,11 +323,14 @@ const signup = async (req, res) => {
 
 //hr LINK-MAILER
 const hrsignup = async (req, res) => {
-    const { username } = req.body;
+    const username = normalizeEmail(req.body && req.body.username);
+    if (!username) {
+        return res.status(400).json({ error: 'Email required' });
+    }
     async function checkStudent(mail) {
-        const Students = await Student.find({ email_address: mail });
-        const result = await college.find({ email_address: mail });
-        const recruiters = await recruiter.find({ email_address: mail });
+        const Students = await findByEmailCaseInsensitive(Student, mail);
+        const result = await findByEmailCaseInsensitive(college, mail);
+        const recruiters = await findByEmailCaseInsensitive(recruiter, mail);
         if (Students.length !== 0) {
             return null; // User found
         } else if (recruiters.length !== 0) {
@@ -374,33 +409,39 @@ const signin = async (req, res) => {
         // Password hashes are select:false by default: opt in explicitly
         // (this check and signup_college's registered-check are the only
         // readers that need the hash).
-        const Students = await Student.find({ email_address: mail }).select('+password');
-        const result = await college.find({ email_address: mail }).select('+password');
-        const recruiters = await recruiter.find({ email_address: mail }).select('+password');
+        const Students = await findByEmailCaseInsensitive(Student, mail, '+password');
+        const result = await findByEmailCaseInsensitive(college, mail, '+password');
+        const recruiters = await findByEmailCaseInsensitive(recruiter, mail, '+password');
         if (Students.length !== 0) {
-            return [Students[0].password, 0];
+            return [Students[0].password, 0, Students[0].email_address];
         }
         if (result.length !== 0) {
-            return [result[0].password, 1];
+            return [result[0].password, 1, result[0].email_address];
         }
         if (recruiters.length !== 0) {
-            return [recruiters[0].password, 2];
+            return [recruiters[0].password, 2, recruiters[0].email_address];
         }
         return 'NULL';
     }
 
     async function signin(req, res) {
-        const { username, password } = req.body || {};
+        const { username: rawUsername, password } = req.body || {};
         // Single generic response for every authentication failure: distinct
         // messages would let anyone enumerate registered emails, and the old
         // wrong-password response echoed the account identifier back.
-        if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
+        if (typeof rawUsername !== 'string' || typeof password !== 'string' || !rawUsername || !password) {
+            return res.status(401).json({ message: 'Invalid email or password' });
+        }
+        // Email identity is case-insensitive (#180): normalize before lookup
+        // so caps from autofill don't cause a confusing 401.
+        const username = normalizeEmail(rawUsername);
+        if (!username) {
             return res.status(401).json({ message: 'Invalid email or password' });
         }
         // Rate-limit before any credential check. 429/503 responses
         // intentionally differ from 401s: they signal throttling, not
         // credential validity.
-        if (!(await signinLimiter.enforceRateLimit(res, `signin-acct:${username.toLowerCase()}`, SIGNIN_ACCOUNT_LIMIT_MAX, SIGNIN_ACCOUNT_LIMIT_WINDOW_MS))) {
+        if (!(await signinLimiter.enforceRateLimit(res, `signin-acct:${username}`, SIGNIN_ACCOUNT_LIMIT_MAX, SIGNIN_ACCOUNT_LIMIT_WINDOW_MS))) {
             return;
         }
         const clientIp = req.ip || (req.connection && req.connection.remoteAddress) || 'unknown';
@@ -426,6 +467,10 @@ const signin = async (req, res) => {
         if (!result) {
             return res.status(401).json({ message: 'Invalid email or password' });
         }
+        // Canonical identity is the stored email address: the user may have
+        // typed different caps (#180), and downstream lookups key off the
+        // session email, so the session must carry the stored form.
+        const canonicalEmail = userPassword[2] || username;
         // Transparently upgrade legacy cost-8 hashes: the plaintext is
         // available here and never again. Failures only skip the upgrade.
         try {
@@ -437,12 +482,12 @@ const signin = async (req, res) => {
                 });
                 const model =
                     userPassword[1] === 0 ? Student : userPassword[1] === 1 ? college : recruiter;
-                await model.updateOne({ email_address: username }, { $set: { password: upgraded } });
+                await model.updateOne({ email_address: canonicalEmail }, { $set: { password: upgraded } });
             }
         } catch (upgradeError) {
             console.error('Password rehash failed:', upgradeError.message);
         }
-        const colleges = userPassword[1] === 1 ? await college.findOne({ email_address: username }) : null;
+        const colleges = userPassword[1] === 1 ? await college.findOne({ email_address: canonicalEmail }) : null;
         try {
             // Regenerate the session id on login (session fixation).
             await new Promise((resolve, reject) => {
@@ -451,7 +496,7 @@ const signin = async (req, res) => {
         } catch (err) {
             return res.status(500).json({ message: 'Login failed. Please try again.' });
         }
-        req.session.loggedInemail = username;
+        req.session.loggedInemail = canonicalEmail;
         req.session.typeofuser = userPassword[1];
         if (userPassword[1] === 1) {
             req.session.loggedInCollege = colleges ? colleges.college_name : undefined;
@@ -459,7 +504,7 @@ const signin = async (req, res) => {
         req.session.status = 1;
         res.json({
             message: 'Login successful',
-            user: { username: username },
+            user: { username: canonicalEmail },
             checkstudent: userPassword[1],
         });
     }
@@ -490,7 +535,11 @@ const mailpass = async (req, res) => {
     } catch (err) {
         return res.status(err.status || 401).json({ message: 'Invalid token' });
     }
-    const fromdb = await college.findOne({ email_address: mail });
+    const fromdb = (await findByEmailCaseInsensitive(college, mail))[0] || null;
+    if (!fromdb) {
+        return res.status(404).json({ error: 'College not found' });
+    }
+    const { password, cpassword } = req.body;
     if (password !== cpassword) {
         res.json({ message: 'Passwords are not same' });
     } else {
@@ -498,8 +547,11 @@ const mailpass = async (req, res) => {
             req.session.loggedInemail = mail;
             req.session.typeofuser = 1;
             req.session.status = 1;
+            // Target the exact resolved document: the token carries the
+            // stored email form, which may differ in caps from any
+            // normalized input (#180).
             const result = await college.updateOne(
-                { email_address: mail },
+                { _id: fromdb._id },
                 { $set: { password: hash } }
             );
             res.send({ message: 'ok', email: mail });
@@ -516,7 +568,7 @@ const newuser = async (req, res) => {
         return res.status(err.status || 401).json({ message: 'Invalid token' });
     }
     const { username, password, cpassword } = req.body;
-    const mails = await Student.find({ email_address: mail });
+    const mails = await findByEmailCaseInsensitive(Student, mail);
     const Students = await Student.find({ student_name: username });
     const recruiters = await recruiter.find({ hr_name: username });
     if (mails.length !== 0) {
@@ -548,7 +600,7 @@ const newhr = async (req, res) => {
         return res.status(err.status || 401).json({ message: 'Invalid token' });
     }
     const { username, password, cpassword } = req.body;
-    const mails = await recruiter.find({ email_address: mail });
+    const mails = await findByEmailCaseInsensitive(recruiter, mail);
     const Students = await Student.find({ student_name: username });
     const recruiters = await recruiter.find({ hr_name: username });
     if (mails.length !== 0) {
@@ -573,13 +625,16 @@ const newhr = async (req, res) => {
 
 //send mail for forgot password
 const fpassword = async (req, res) => {
-    const { username } = req.body;
+    const username = normalizeEmail(req.body && req.body.username);
+    if (!username) {
+        return res.status(400).json({ error: 'Email required' });
+    }
     async function checkStudent(mail) {
         // Existence check only: returns an explicit boolean (never the
         // password hash — it is select:false by default and unused here).
-        const Students = await Student.find({ email_address: mail });
-        const result = await college.find({ email_address: mail });
-        const recruiters = await recruiter.find({ email_address: mail });
+        const Students = await findByEmailCaseInsensitive(Student, mail);
+        const result = await findByEmailCaseInsensitive(college, mail);
+        const recruiters = await findByEmailCaseInsensitive(recruiter, mail);
         return Students.length !== 0 || result.length !== 0 || recruiters.length !== 0;
     }
     async function create(req, res) {
@@ -659,9 +714,11 @@ const newp = async (req, res) => {
     }
     const { password, cpassword } = req.body;
     async function checkStudent(mail) {
-        const Students = await Student.find({ email_address: mail });
-        const result = await college.find({ email_address: mail });
-        const recruiters = await recruiter.find({ email_address: mail });
+        // Case-insensitive so reset links requested with different caps
+        // still resolve legacy mixed-case rows (#180).
+        const Students = await findByEmailCaseInsensitive(Student, mail);
+        const result = await findByEmailCaseInsensitive(college, mail);
+        const recruiters = await findByEmailCaseInsensitive(recruiter, mail);
         if (Students.length !== 0) {
             return Students[0];
         }
