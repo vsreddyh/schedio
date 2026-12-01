@@ -113,9 +113,9 @@ const SOLAR_REWRITE = {
 const STUB_DESCRIPTION = /it is a+ awesome project/i;
 
 const usage = () => {
-  console.log(`Usage:
+  console.log(`Usage (a MongoDB URL is required for every mode, including --restore):
   MONGODB_URL=<uri> node backend/scripts/reseed-demo.js [--apply] [--backup-dir <dir>] [--cover-photo-id <ObjectId>]
-  node backend/scripts/reseed-demo.js --restore <backup-dir> [--url <uri>]
+  MONGODB_URL=<uri> node backend/scripts/reseed-demo.js --restore <backup-dir>
 
 Without --apply this only prints the planned changes (dry run).`);
 };
@@ -176,7 +176,11 @@ async function main() {
 
   const snapshot = async (collection, doc) => {
     if (!doc) return;
-    preimages.set(`${collection}:${String(doc._id)}`, { collection, doc });
+    // First snapshot wins: a doc touched twice (e.g. rewritten then
+    // cover-fixed) must restore to its true pre-migration state, not an
+    // intermediate value.
+    const key = `${collection}:${String(doc._id)}`;
+    if (!preimages.has(key)) preimages.set(key, { collection, doc });
   };
 
   try {
@@ -197,6 +201,17 @@ async function main() {
     if (!recruiter) throw new Error(`Recruiter ${KEEP.recruiterEmail} not found; aborting`);
     const oldCollegeName = college.college_name;
     const oldStudentName = student.student_name;
+    // Both names cover pre- and post-rename docs depending on dry-run vs apply.
+    const demoCollegeNames = [...new Set([oldCollegeName, KEEP.collegeDisplayName].filter(Boolean))];
+    // Pre-run baselines: nothing but project docs may change count, and
+    // recruiter bookmarks must be byte-identical afterwards.
+    const countsBefore = {
+      students: await students.countDocuments(),
+      colleges: await colleges.countDocuments(),
+      recruiters: await recruiters.countDocuments(),
+      projects: await projects.countDocuments(),
+    };
+    const bookmarksBefore = JSON.stringify((recruiter.bookmarks || []).map(String));
 
     // ---- student rename (display fields only; email untouched) ----
     const studentSet = {};
@@ -228,9 +243,13 @@ async function main() {
       if (!dryRun && linkedStudents.length > 0) {
         await students.updateMany({ college_name: oldCollegeName }, { $set: { college_name: KEEP.collegeDisplayName } });
       }
-      const linkedProjects = await projects.countDocuments({ College: oldCollegeName });
-      plan.updates.push({ collection: "projects", filter: { College: oldCollegeName }, set: { College: KEEP.collegeDisplayName }, matched: linkedProjects });
-      if (!dryRun && linkedProjects > 0) {
+      const linkedProjects = await projects.find({ College: oldCollegeName }).project({ _id: 1 }).toArray();
+      for (const p of linkedProjects) {
+        const full = await projects.findOne({ _id: p._id });
+        await snapshot("projects", full);
+      }
+      plan.updates.push({ collection: "projects", filter: { College: oldCollegeName }, set: { College: KEEP.collegeDisplayName }, matched: linkedProjects.length });
+      if (!dryRun && linkedProjects.length > 0) {
         await projects.updateMany({ College: oldCollegeName }, { $set: { College: KEEP.collegeDisplayName } });
       }
     } else {
@@ -296,15 +315,23 @@ async function main() {
       plan.deletes.push({ collection: "projects", _id: String(s._id), title: s.Project_Name });
     }
 
-    // ---- delete dupes + stub, prune dangling references ----
+    // ---- delete dupes + stub, prune dangling references (demo-college scope) ----
+    // Snapshot prune targets first so restore re-links exactly what was cut.
+    // Scoped to both college names: in dry-run nothing is renamed yet, while
+    // an apply run has already renamed — either way the same docs match.
     const deleteIds = [...new Set(plan.deletes.map((d) => d._id))].map((id) => new ObjectId(id));
-    if (deleteIds.length > 0 && !dryRun) {
-      await projects.deleteMany({ _id: { $in: deleteIds } });
-      const pruneStudentsProjects = await students.updateMany({}, { $pull: { projects: { $in: deleteIds } } });
-      const pruneStudentsLikes = await students.updateMany({}, { $pull: { likes: { $in: deleteIds } } });
-      plan.pruned = { studentsProjects: pruneStudentsProjects.modifiedCount, studentsLikes: pruneStudentsLikes.modifiedCount };
-    } else if (deleteIds.length > 0) {
-      plan.pruned = { studentsProjects: "would-prune", studentsLikes: "would-prune" };
+    if (deleteIds.length > 0) {
+      const pruneScope = { college_name: { $in: demoCollegeNames } };
+      const toPrune = await students.find({ ...pruneScope, $or: [{ projects: { $in: deleteIds } }, { likes: { $in: deleteIds } }] }).toArray();
+      for (const s of toPrune) await snapshot("students", s);
+      if (!dryRun) {
+        await projects.deleteMany({ _id: { $in: deleteIds } });
+        const pruneStudentsProjects = await students.updateMany(pruneScope, { $pull: { projects: { $in: deleteIds } } });
+        const pruneStudentsLikes = await students.updateMany(pruneScope, { $pull: { likes: { $in: deleteIds } } });
+        plan.pruned = { studentsProjects: pruneStudentsProjects.modifiedCount, studentsLikes: pruneStudentsLikes.modifiedCount };
+      } else {
+        plan.pruned = { studentsProjects: "would-prune", studentsLikes: "would-prune", scopedTo: pruneScope };
+      }
     }
 
     // ---- cover photos: keep working ones, clear dangling ones ----
@@ -338,16 +365,19 @@ async function main() {
     }
     plan.verify.covers = { kept: coversKept, cleared: coversCleared };
 
-    // ---- student team-name copies follow the rename ----
+    // ---- student team-name copies follow the rename (demo-college scope) ----
     if (oldStudentName && oldStudentName !== KEEP.studentName) {
+      for (const p of await projects.find({ College: { $in: demoCollegeNames }, "Students.stuname": oldStudentName }).toArray()) {
+        await snapshot("projects", p);
+      }
       const res = dryRun
-        ? { modifiedCount: `(would update stuname '${oldStudentName}')` }
+        ? { modifiedCount: `(would update stuname '${oldStudentName}' within ${demoCollegeNames.join(" / ")})` }
         : await projects.updateMany(
-          { "Students.stuname": oldStudentName },
+          { College: { $in: demoCollegeNames }, "Students.stuname": oldStudentName },
           { $set: { "Students.$[el].stuname": KEEP.studentName } },
           { arrayFilters: [{ "el.stuname": oldStudentName }] }
         );
-      plan.updates.push({ collection: "projects", filter: { "Students.stuname": oldStudentName }, note: `stuname '${oldStudentName}' -> '${KEEP.studentName}'`, modified: res.modifiedCount });
+      plan.updates.push({ collection: "projects", filter: { College: { $in: demoCollegeNames }, "Students.stuname": oldStudentName }, note: `stuname '${oldStudentName}' -> '${KEEP.studentName}'`, modified: res.modifiedCount });
     }
 
     // ---- write backup (real runs and dry runs alike, so --restore always has the pre-image) ----
@@ -382,6 +412,7 @@ async function main() {
       students: await students.countDocuments(),
       colleges: await colleges.countDocuments(),
       recruiters: await recruiters.countDocuments(),
+      projects: await projects.countDocuments(),
     };
     v.counts = counts;
     const kmit2024 = await projects.countDocuments({
@@ -403,20 +434,45 @@ async function main() {
     v.kmitDanglingCovers = dangling;
     const stubLeft = await projects.countDocuments({ College: v.collegeName, Description: STUB_DESCRIPTION });
     v.kmitStubRemaining = stubLeft;
+    // Independent agreement check: count 2024 in JS from fetched dates and
+    // require it to equal the MongoDB count (catches filter-shape mistakes
+    // in either query path instead of comparing a query to itself).
+    const kmitDates = (await projects.find({ College: v.collegeName }).project({ Date: 1 }).toArray())
+      .map((p) => p.Date instanceof Date ? p.Date : new Date(p.Date));
+    v.kmit2024CountJs = kmitDates.filter((d) => !Number.isNaN(d.getTime()) && d.getUTCFullYear() === 2024).length;
+    // No dangling project refs anywhere in the demo college after pruning.
+    const allProjectIds = new Set((await projects.find({}).project({ _id: 1 }).toArray()).map((p) => String(p._id)));
+    const danglingRefs = [];
+    for (const s of await students.find({ college_name: { $in: demoCollegeNames } }).project({ email_address: 1, projects: 1, likes: 1 }).toArray()) {
+      for (const key of ["projects", "likes"]) {
+        for (const id of s[key] || []) {
+          if (id && !allProjectIds.has(String(id))) danglingRefs.push(`${s.email_address}.${key}:${String(id)}`);
+        }
+      }
+    }
+    v.danglingRefs = danglingRefs;
     plan.verify = { ...plan.verify, ...v };
 
     const failures = [];
     if (v.studentName !== KEEP.studentName) failures.push(`student name is ${JSON.stringify(v.studentName)}`);
     if (v.collegeName !== KEEP.collegeDisplayName) failures.push(`college name is ${JSON.stringify(v.collegeName)}`);
     if (v.recruiterName !== KEEP.recruiterName) failures.push(`recruiter name is ${JSON.stringify(v.recruiterName)}`);
-    if (v.kmitFutureDated !== 0) failures.push(`${v.kmitFutureDated} KMIT projects still future-dated`);
-    if (v.kmitDanglingCovers !== 0) failures.push(`${v.kmitDanglingCovers} KMIT projects still reference missing covers`);
+    if (JSON.stringify((recruiterNow?.bookmarks || []).map(String)) !== bookmarksBefore) failures.push("recruiter bookmarks changed");
+    if (counts.students !== countsBefore.students || counts.colleges !== countsBefore.colleges || counts.recruiters !== countsBefore.recruiters) {
+      failures.push(`account counts changed: ${JSON.stringify({ before: countsBefore, after: counts })}`);
+    }
+    const expectedProjects = countsBefore.projects - deleteIds.length;
+    if (!dryRun && counts.projects !== expectedProjects) failures.push(`projects count ${counts.projects}, expected ${expectedProjects} (deleted ${deleteIds.length})`);
+    if (v.kmit2024Count !== v.kmit2024CountJs) failures.push(`2024 count disagreement: query=${v.kmit2024Count} js=${v.kmit2024CountJs}`);
+    if (v.kmitFutureDated !== 0) failures.push(`${v.kmitFutureDated} demo-college projects still future-dated`);
+    if (v.kmitDanglingCovers !== 0) failures.push(`${v.kmitDanglingCovers} demo-college projects still reference missing covers`);
     if (v.kmitStubRemaining !== 0) failures.push(`${v.kmitStubRemaining} Schedio stub docs remain`);
+    if (v.danglingRefs.length > 0) failures.push(`dangling project refs remain: ${v.danglingRefs.join(", ")}`);
     plan.verifyFailures = failures;
 
     console.log(JSON.stringify({ dryRun, ...plan }, null, 2));
     if (!dryRun && failures.length > 0) {
-      console.error(`VERIFICATION FAILED: ${failures.join("; ")} (changes were applied; restore with --restore ${backupDir})`);
+      console.error(`VERIFICATION FAILED: ${failures.join("; ")} (changes were applied; restore with: MONGODB_URL=<uri> node backend/scripts/reseed-demo.js --restore ${backupDir})`);
       process.exitCode = 1;
     }
     if (dryRun) {

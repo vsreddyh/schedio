@@ -1,4 +1,4 @@
 /.dependencygraph
 /.env.development
 /.env.production
-/backups/
+backups/
