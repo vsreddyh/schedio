@@ -23,7 +23,16 @@ const FrontPage = () => {
   const getdata = async () => {
     try {
       const response = await axios.get(`${BACKEND_URL}/en/count`);
-      setdata(response.data);
+      const counts = response.data;
+      if (
+        Array.isArray(counts) &&
+        counts.length === 3 &&
+        counts.every((n) => Number.isFinite(n) && n >= 0)
+      ) {
+        setdata(counts);
+      } else {
+        setdata([]);
+      }
     } catch (error) {
       setdata([]);
     }

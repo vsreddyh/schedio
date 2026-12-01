@@ -900,9 +900,17 @@ const deletesession = async (req, res) => {
 
 const getcount = async (req, res) => {
     try {
-        const a = await Student.countDocuments();
-        const b = await college.countDocuments();
-        const c = await recruiter.countDocuments();
+        // `college` doubles as a pre-seeded directory of institutions/companies
+        // for signup autocomplete — most documents have no password yet and are
+        // NOT registered. Count only documents that completed registration
+        // (password set), otherwise the landing hero shows e.g. 40k+
+        // "Organizations" against a handful of students/recruiters.
+        const registeredFilter = {
+            password: { $exists: true, $nin: [null, ''] },
+        };
+        const a = await Student.countDocuments(registeredFilter);
+        const b = await college.countDocuments(registeredFilter);
+        const c = await recruiter.countDocuments(registeredFilter);
         res.json([a, b, c]);
     } catch (error) {
         res.status(500).json({ error: 'Failed to fetch counts' });
