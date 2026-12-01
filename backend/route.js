@@ -16,8 +16,20 @@ const countLimiter = rateLimit({
     standardHeaders: true,
     legacyHeaders: false,
 });
+// Sign-in performs credential checks against three collections: shed floods
+// at the edge (CodeQL js/missing-rate-limiting). Generous per-process budget
+// — the precise per-account/per-IP Mongo-backed enforcement lives in-handler
+// (see signin in controllers/login.js) — so legitimate use is unaffected;
+// this just rejects floods before any DB work. (trust proxy=1 in production,
+// direct peer otherwise, so req.ip is safe to key on.)
+const authLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+});
 /** HTTP Reqeust */
-router.post('/signin', signin);
+router.post('/signin', authLimiter, signin);
 router.post('/fexp', getFile);
 router.post('/signup', signup);
 router.post('/newuser', newuser);
