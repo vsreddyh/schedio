@@ -80,6 +80,7 @@ function HRMAIN({ checkSession }) {
   }, []);
 
   const handleDomainClick = async (data) => {
+    setSearchError(null);
     try {
       const result = await runGuardedSearch((signal) =>
         axios.get(`${BACKEND_URL}/en/getdomainbyclick?term=${encodeURIComponent(data)}`, { signal, timeout: HR_SEARCH_TIMEOUT_MS })
@@ -92,6 +93,12 @@ function HRMAIN({ checkSession }) {
       setstack((prev) => [...prev, [6, data]]);
     } catch (error) {
       console.error("Error fetching data:", error);
+      setSearchError({
+        message: isSearchTimeout(error)
+          ? "Domain search timed out. The server is taking too long — try again."
+          : "Domain search failed. Check your connection and try again.",
+        retry: () => handleDomainClick(data),
+      });
     }
   };
 
@@ -107,8 +114,11 @@ function HRMAIN({ checkSession }) {
     (error.code === "ECONNABORTED" ||
       /timeout of \d+ms exceeded/i.test(error.message || ""));
   // Last search failure to surface: the results views only know how to render
-  // lists/empty states, so without this a failed search leaves the previous
+  // lists/empty states, so without this a failed request leaves the previous
   // view (or skeletons) with no explanation and no retry.
+  // Shape { message, retry }: retry replays the specific failed action, so
+  // "Try again" always matches the banner text (a catalog failure must not
+  // re-run an old search query, and vice versa).
   const [searchError, setSearchError] = useState(null);
   // Last submitted search, so "Try again" re-runs the failed query/type
   // instead of whatever the controls happen to hold now (the user may have
@@ -197,11 +207,12 @@ function HRMAIN({ checkSession }) {
       setStudents(result);
     } catch (error) {
       console.error("Error fetching data:", error);
-      setSearchError(
-        isSearchTimeout(error)
+      setSearchError({
+        message: isSearchTimeout(error)
           ? "Student search timed out. The server is taking too long — try again."
-          : "Student search failed. Check your connection and try again."
-      );
+          : "Student search failed. Check your connection and try again.",
+        retry: retrySearch,
+      });
     }
   };
 
@@ -219,6 +230,7 @@ function HRMAIN({ checkSession }) {
   // Kept separate from fetchData so header navigation never hits the
   // deep-link branch below (which would re-open the detail view).
   const fetchCatalog = async () => {
+    setSearchError(null);
     try {
       const queryParams = new URLSearchParams({ ...receivedData, page: currentPage });
       const data = await runGuardedSearch((signal) =>
@@ -233,6 +245,12 @@ function HRMAIN({ checkSession }) {
       setstack((prev) => [...prev, [2, queryParams]]);
     } catch (error) {
       console.error("Error fetching data:", error);
+      setSearchError({
+        message: isSearchTimeout(error)
+          ? "Explore catalog timed out. The server is taking too long — try again."
+          : "Explore catalog failed to load. Check your connection and try again.",
+        retry: () => fetchCatalog(),
+      });
     }
   };
 
@@ -295,11 +313,12 @@ function HRMAIN({ checkSession }) {
       setProjects(result);
     } catch (error) {
       console.error("Error fetching suggestions:", error);
-      setSearchError(
-        isSearchTimeout(error)
+      setSearchError({
+        message: isSearchTimeout(error)
           ? "Project search timed out. The server is taking too long — try again."
-          : "Project search failed. Check your connection and try again."
-      );
+          : "Project search failed. Check your connection and try again.",
+        retry: retrySearch,
+      });
     }
   };
 
@@ -318,6 +337,7 @@ function HRMAIN({ checkSession }) {
   };
 
   const ShowBookmarks = async () => {
+    setSearchError(null);
     try {
       const data = await runGuardedSearch((signal) =>
         axios.get(`${BACKEND_URL}/en/getbookmarks`, { signal, timeout: HR_SEARCH_TIMEOUT_MS })
@@ -330,6 +350,12 @@ function HRMAIN({ checkSession }) {
       setStudents(data);
     } catch (error) {
       console.error("Error fetching bookmarks:", error);
+      setSearchError({
+        message: isSearchTimeout(error)
+          ? "Bookmarks timed out. The server is taking too long — try again."
+          : "Bookmarks failed to load. Check your connection and try again.",
+        retry: () => ShowBookmarks(),
+      });
     }
   };
 
@@ -641,7 +667,7 @@ function HRMAIN({ checkSession }) {
                   Search verified student projects and profiles across colleges.
                 </p>
                 <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                  <Select value={searchType} onValueChange={setSearchType}>
+                  <Select value={searchType} onValueChange={(value) => { setSearchType(value); if (searchError) setSearchError(null); }}>
                     <SelectTrigger className="border-white/25 bg-white/15 text-white hover:bg-white/20 sm:w-[190px] [&>span]:text-white [&_svg]:text-white/70">
                       <SelectValue placeholder="Search type" />
                     </SelectTrigger>
@@ -687,10 +713,10 @@ function HRMAIN({ checkSession }) {
           <div className="mb-4 flex flex-col gap-3 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm sm:flex-row sm:items-center" role="alert">
             <p className="flex min-w-0 flex-1 items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
-              <span>{searchError}</span>
+              <span>{searchError.message}</span>
             </p>
             <div className="flex shrink-0 gap-2">
-              <Button size="sm" onClick={retrySearch} className="rounded-full">
+              <Button size="sm" onClick={() => searchError.retry && searchError.retry()} className="rounded-full">
                 Try again
               </Button>
               <Button variant="outline" size="sm" onClick={() => setSearchError(null)} className="rounded-full">
