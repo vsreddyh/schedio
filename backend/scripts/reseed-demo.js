@@ -294,12 +294,28 @@ async function main() {
     const claimedByRewrite = (p) => PROJECT_REWRITES.some((r) => r.match.test(String(p.Project_Name || "")));
     const matchedIds = new Set();
 
-    // Rewrite matches (plan only here).
+    // Rewrite matches (plan only here). Idempotent: a re-run after a
+    // successful apply finds the curated titles already present — those
+    // count as done (no rewrite, no abort) so a crash-recovery re-run can
+    // still reach the sweep and heal dangling refs.
     const rewriteMatches = [];
+    const alreadyApplied = [];
     const unmatchedRules = [];
     for (const rule of PROJECT_REWRITES) {
       const found = byTitle(rule.match).filter((p) => !matchedIds.has(String(p._id)));
       if (found.length === 0) {
+        const done = kmitProjects.filter((p) => {
+          if (String(p.Project_Name || "") !== rule.set.Project_Name) return false;
+          const t = p.Date instanceof Date ? p.Date.getTime() : new Date(p.Date).getTime();
+          return t === rule.set.Date.getTime();
+        }).filter((p) => !matchedIds.has(String(p._id)));
+        if (done.length > 0) {
+          for (const p of done) {
+            matchedIds.add(String(p._id));
+            alreadyApplied.push({ doc: p, set: rule.set, title: `${p.Project_Name} (already applied)` });
+          }
+          continue;
+        }
         unmatchedRules.push(String(rule.match));
         continue;
       }
@@ -339,9 +355,10 @@ async function main() {
     for (const d of deleteDocs) matchedIds.add(String(d._id));
     const deleteIds = deleteDocs.map((d) => d._id);
 
-    // Abort before ANY write if anything outside the demo college references
+    // Abort before ANY write if anything outside the demo scope references
     // a doc we are about to delete: leaving those dangling (or pruning
-    // strangers' data) is worse than not running.
+    // strangers' data) is worse than not running. Bookmarks can hold any
+    // ObjectId, so every recruiter collection is checked too.
     if (deleteIds.length > 0) {
       const outsiders = await students
         .find({
@@ -350,10 +367,14 @@ async function main() {
         })
         .project({ email_address: 1 })
         .toArray();
-      if (outsiders.length > 0) {
+      const outsiderRecruiters = await recruiters
+        .find({ email_address: { $ne: KEEP.recruiterEmail }, bookmarks: { $in: deleteIds } })
+        .project({ email_address: 1 })
+        .toArray();
+      if (outsiders.length > 0 || outsiderRecruiters.length > 0) {
         throw new Error(
-          `Aborting: ${outsiders.length} non-demo student(s) reference docs slated for deletion: ` +
-          outsiders.map((s) => s.email_address).join(", ")
+          `Aborting: non-demo refs to docs slated for deletion: ` +
+          [...outsiders.map((s) => `student:${s.email_address}`), ...outsiderRecruiters.map((r) => `recruiter:${r.email_address}`)].join(", ")
         );
       }
     }
@@ -380,9 +401,9 @@ async function main() {
       : [];
 
     // ---------- BACKUP BEFORE APPLY (apply only; a dry run writes nothing, anywhere) ----------
-    // Manifest + pre-images land before the first mutation so a kill/crash/OOM
-    // mid-run still leaves a complete restore point. plan.json is written
-    // after verify (see below), so the audited plan reflects final state.
+    // Only manifest + pre-image files land here, before the first mutation,
+    // so a kill/crash/OOM mid-run still leaves a complete restore point.
+    // (plan.json is written separately, after verify — see below.)
     let backupDir = null;
     if (!dryRun) {
       backupDir = resolveBackupDir(args);
@@ -399,8 +420,6 @@ async function main() {
       }
       manifest.counts = { snapshots: preimages.size };
       fs.writeFileSync(path.join(backupDir, "manifest.json"), JSON.stringify(manifest, null, 2));
-      // plan.json is written after verify (see below), so the on-disk plan
-      // always reflects the final applied state, not the pre-run intent.
     }
     plan.backupDir = backupDir;
 
@@ -417,22 +436,28 @@ async function main() {
         await students.updateOne({ _id: student._id }, { $set: studentSet });
       }
 
-      // College + cascade (college_name is a join key). The bulk updates run
-      // unconditionally (not only when the college doc itself changed) so a
-      // crashed earlier run or pre-existing divergence can never leave
-      // stragglers behind; they are no-ops when everything already matches.
+      // College rename + cascade (college_name is a join key). Bulk updates
+      // run BEFORE the college doc itself, so every crash window converges
+      // on re-run: die before the doc write and a re-run (which still sees
+      // the old name) does the full rename; die after it and the bulks are
+      // already done. Skipped when already canonical to avoid rewriting
+      // every doc with the same value. Stragglers holding the old name are
+      // asserted zero below; docs holding a third (unknown) value are out of
+      // scope — prod has legitimate other colleges, so only the known old
+      // name is swept.
+      const linkedStudents = await students.countDocuments({ college_name: oldCollegeName });
+      const linkedProjects = await projects.countDocuments({ College: oldCollegeName });
+      const cascadeNeeded = oldCollegeName !== newCollegeName;
+      plan.updates.push({ collection: "students", filter: { college_name: oldCollegeName }, set: { college_name: newCollegeName }, matched: cascadeNeeded ? linkedStudents : 0, skipped: !cascadeNeeded });
+      if (cascadeNeeded && linkedStudents > 0) await students.updateMany({ college_name: oldCollegeName }, { $set: { college_name: newCollegeName } });
+      plan.updates.push({ collection: "projects", filter: { College: oldCollegeName }, set: { College: newCollegeName }, matched: cascadeNeeded ? linkedProjects : 0, skipped: !cascadeNeeded });
+      if (cascadeNeeded && linkedProjects > 0) await projects.updateMany({ College: oldCollegeName }, { $set: { College: newCollegeName } });
       if (college.college_name !== newCollegeName) {
         plan.updates.push({ collection: "colleges", _id: String(college._id), set: { college_name: newCollegeName } });
         await colleges.updateOne({ _id: college._id }, { $set: { college_name: newCollegeName } });
       } else {
-        plan.warnings.push("college doc already canonical; cascade still swept for stragglers");
+        plan.warnings.push("college doc already canonical");
       }
-      const linked = oldCollegeName !== newCollegeName ? await students.countDocuments({ college_name: oldCollegeName }) : 0;
-      plan.updates.push({ collection: "students", filter: { college_name: oldCollegeName }, set: { college_name: newCollegeName }, matched: linked });
-      if (linked > 0) await students.updateMany({ college_name: oldCollegeName }, { $set: { college_name: newCollegeName } });
-      const linkedProjects = oldCollegeName !== newCollegeName ? await projects.countDocuments({ College: oldCollegeName }) : 0;
-      plan.updates.push({ collection: "projects", filter: { College: oldCollegeName }, set: { College: newCollegeName }, matched: linkedProjects });
-      if (linkedProjects > 0) await projects.updateMany({ College: oldCollegeName }, { $set: { College: newCollegeName } });
 
       // Recruiter display fields (bookmarks untouched).
       const recruiterSet = {};
@@ -453,15 +478,48 @@ async function main() {
         await projects.updateOne({ _id: solarKeeper._id }, { $set: SOLAR_REWRITE });
       }
 
-      // Deletions + scoped prune.
-      for (const d of deleteDocs) plan.deletes.push({ collection: "projects", _id: String(d._id), title: d.Project_Name });
-      if (deleteIds.length > 0) {
-        await projects.deleteMany({ _id: { $in: deleteIds } });
-        const pruneScope = { college_name: { $in: demoCollegeNames } };
-        const prunedProjects = await students.updateMany(pruneScope, { $pull: { projects: { $in: deleteIds } } });
-        const prunedLikes = await students.updateMany(pruneScope, { $pull: { likes: { $in: deleteIds } } });
-        plan.pruned = { studentsProjects: prunedProjects.modifiedCount, studentsLikes: prunedLikes.modifiedCount };
+    // Deletions + demo-scope sweep: deleting first is safe (backup written
+    // above), then every demo-college dangling project ref is pulled —
+    // slated ones and any pre-existing strays alike — so a re-run after a
+    // crash between delete and prune converges instead of leaving behind
+    // refs no future pass would touch (re-run sees deleteIds=[] but still
+    // sweeps every missing id). Per-doc pulls so untouched docs are never
+    // rewritten. Non-demo docs are never touched here; the pre-run abort
+    // above already ruled out outsiders referencing slated ids.
+    for (const d of deleteDocs) plan.deletes.push({ collection: "projects", _id: String(d._id), title: d.Project_Name });
+    if (deleteIds.length > 0) {
+      await projects.deleteMany({ _id: { $in: deleteIds } });
+    }
+    const allProjectIds = new Set((await projects.find({}).project({ _id: 1 }).toArray()).map((q) => String(q._id)));
+    const allStudentIds = new Set((await students.find({}).project({ _id: 1 }).toArray()).map((q) => String(q._id)));
+    const demoScope = { college_name: { $in: demoCollegeNames } };
+    let sweepPulled = 0;
+    const demoStudents = await students.find(demoScope).toArray();
+    for (const doc of demoStudents) {
+      for (const key of ["projects", "likes"]) {
+        const missing = (doc[key] || []).filter((rid) => {
+          try { return rid && !allProjectIds.has(String(new ObjectId(rid))); } catch { return false; }
+        });
+        if (missing.length > 0) {
+          await students.updateOne({ _id: doc._id }, { $pull: { [key]: { $in: missing.map((m) => oid(m)) } } });
+          sweepPulled += missing.length;
+        }
       }
+    }
+    let recruiterPruned = 0;
+    const demoRecruiter = await recruiters.findOne({ email_address: KEEP.recruiterEmail });
+    if (demoRecruiter && Array.isArray(demoRecruiter.bookmarks)) {
+      const deadBookmarks = demoRecruiter.bookmarks.filter((b) => {
+        try { const s = String(oid(b)); return !allProjectIds.has(s) && !allStudentIds.has(s); } catch { return false; }
+      });
+      if (deadBookmarks.length > 0) {
+        await recruiters.updateOne({ _id: demoRecruiter._id }, { $pull: { bookmarks: { $in: deadBookmarks.map((b) => oid(b)) } } });
+        recruiterPruned = deadBookmarks.length;
+      }
+    }
+    if (deleteIds.length > 0 || sweepPulled > 0 || recruiterPruned > 0) {
+      plan.pruned = { demoStudentsRefsRemoved: sweepPulled, demoRecruiterBookmarksRemoved: recruiterPruned, scopedToDemoScope: true };
+    }
 
       // Cover fixes.
       for (const p of coverFixes) {
@@ -535,10 +593,12 @@ async function main() {
     v.kmit2024CountJs = kmitDates.filter(({ d }) => !Number.isNaN(d.getTime()) && d.getUTCFullYear() === 2024).length;
     // Every project this run rewrote or kept must exist with its exact
     // {title, date}. Gated on what the run actually matched (rewrites +
-    // keeper-if-found): docs the script never touches are reported, never
-    // asserted, so unknown pre-existing projects cannot false-fail the gate.
+    // already-applied + keeper-if-found): docs the script never touches are
+    // reported, never asserted, so unknown pre-existing projects cannot
+    // false-fail the gate.
     const expectedDocs = [
       ...rewriteMatches.map((m) => ({ title: m.set.Project_Name, iso: m.set.Date.toISOString() })),
+      ...alreadyApplied.map((m) => ({ title: m.set.Project_Name, iso: m.set.Date.toISOString() })),
       ...(solarKeeper ? [{ title: SOLAR_REWRITE.Project_Name, iso: SOLAR_REWRITE.Date.toISOString() }] : []),
     ];
     v.expectedPresent = [];
@@ -566,26 +626,66 @@ async function main() {
     }
     v.kmitDanglingCovers = dangling;
     v.kmitStubRemaining = await projects.countDocuments({ College: newCollegeName, Description: STUB_DESCRIPTION });
-    // Dangling refs: refs to deleted ids must be gone GLOBALLY (the prune is
-    // demo-scoped and the pre-run abort already ruled out outsiders, so any
-    // remainder anywhere is this run's bug). Other missing ids inside the
-    // demo college are pre-existing and out of scope: warn, don't fail.
+    // Dangling refs: the pre-run abort ruled out outsiders referencing
+    // slated deletions; the apply sweep pulls every parseable-but-missing
+    // ref in demo scope (students.projects/likes + demo recruiter
+    // bookmarks), so any remainder here is either this run's bug (fail) or
+    // a non-ObjectId value we deliberately never touch (warn for a human).
+    // Refs to deleted ids are checked GLOBALLY because the abort/prune
+    // contract promises none survive anywhere.
     const deleteIdSet = new Set(deleteIds.map(String));
     const allProjectIds = new Set((await projects.find({}).project({ _id: 1 }).toArray()).map((p) => String(p._id)));
+    const allStudentIds = new Set((await students.find({}).project({ _id: 1 }).toArray()).map((s) => String(s._id)));
+    const isOidString = (val) => { try { new ObjectId(String(val)); return true; } catch { return false; } };
+    const demoDocs = await students.find({ college_name: { $in: demoCollegeNames } }).project({ email_address: 1, projects: 1, likes: 1 }).toArray();
     const danglingRefs = [];
-    const otherMissingRefs = [];
-    for (const s of await students.find({}).project({ email_address: 1, college_name: 1, projects: 1, likes: 1 }).toArray()) {
-      const inScope = demoCollegeNames.includes(s.college_name);
+    const unparseableRefs = [];
+    for (const doc of demoDocs) {
       for (const key of ["projects", "likes"]) {
-        for (const id of s[key] || []) {
-          if (!id || allProjectIds.has(String(id))) continue;
-          if (deleteIdSet.has(String(id))) danglingRefs.push(`${s.email_address}.${key}:${String(id)}`);
-          else if (inScope) otherMissingRefs.push(`${s.email_address}.${key}:${String(id)}`);
+        for (const id of doc[key] || []) {
+          if (!id) continue;
+          if (!isOidString(id)) { unparseableRefs.push(`${doc.email_address}.${key}:${String(id)}`); continue; }
+          if (!allProjectIds.has(String(id))) danglingRefs.push(`${doc.email_address}.${key}:${String(id)}`);
         }
       }
     }
+    // Demo recruiter bookmarks use a contains-check (apply only prunes, never
+    // adds): every kept bookmark must have existed before and must resolve
+    // to a live student or project. Anything else fails the gate.
+    const demoRecNow = await recruiters.findOne({ email_address: KEEP.recruiterEmail });
+    const beforeSet = new Set(JSON.parse(bookmarksBefore || "[]"));
+    const keptBookmarks = ((demoRecNow && demoRecNow.bookmarks) || []).map(String);
+    const addedBookmarks = keptBookmarks.filter((b) => !beforeSet.has(b));
+    const deadBookmarks = [];
+    for (const b of keptBookmarks) {
+      if (deleteIdSet.has(b)) { deadBookmarks.push(`still references deleted doc: ${b}`); continue; }
+      try {
+        const s = String(new ObjectId(b));
+        if (!allProjectIds.has(s) && !allStudentIds.has(s)) deadBookmarks.push(`dangling bookmark: ${b}`);
+      } catch { unparseableRefs.push(`recruiter.bookmarks:${b}`); }
+    }
+    // Global deleted-id check: no student or recruiter anywhere may still
+    // reference a doc this run deleted (abort covered outsiders pre-run,
+    // sweep covered demo scope post-delete).
+    const globalDeleteRefs = [];
+    if (deleteIdSet.size > 0) {
+      const leakedStudents = await students.find({ $or: [{ projects: { $in: deleteIds } }, { likes: { $in: deleteIds } }] }).project({ email_address: 1 }).toArray();
+      for (const s of leakedStudents) globalDeleteRefs.push(`student:${s.email_address}`);
+      const leakedRecruiters = await recruiters.find({ bookmarks: { $in: deleteIds } }).project({ email_address: 1 }).toArray();
+      for (const r of leakedRecruiters) globalDeleteRefs.push(`recruiter:${r.email_address}`);
+    }
+    // Old-name stragglers: with the bulk-before-doc ordering every crash
+    // window converges on re-run, so any leftover holding the old name is a
+    // bug. Only meaningful when a rename was due (old !== new).
+    const renameNeeded = oldCollegeName !== newCollegeName;
+    v.stragglerStudents = renameNeeded ? await students.countDocuments({ college_name: oldCollegeName }) : 0;
+    v.stragglerProjects = renameNeeded ? await projects.countDocuments({ College: oldCollegeName }) : 0;
     v.danglingRefs = danglingRefs;
-    if (otherMissingRefs.length > 0) plan.warnings.push(`pre-existing dangling refs left untouched (out of scope): ${otherMissingRefs.join(", ")}`);
+    v.unparseableRefs = unparseableRefs;
+    v.addedBookmarks = addedBookmarks;
+    v.deadBookmarks = deadBookmarks;
+    v.globalDeleteRefs = globalDeleteRefs;
+    if (unparseableRefs.length > 0) plan.warnings.push(`non-ObjectId refs left untouched for a human to judge: ${unparseableRefs.join(", ")}`);
     plan.verify = { ...plan.verify, ...v };
 
     const failures = [];
@@ -597,7 +697,12 @@ async function main() {
     if (v.collegeName !== newCollegeName) failures.push(`college name is ${JSON.stringify(v.collegeName)}`);
     if (v.recruiterName !== KEEP.recruiterName) failures.push(`recruiter name is ${JSON.stringify(v.recruiterName)}`);
     if (v.recruiterCompany !== KEEP.recruiterCompany) failures.push(`recruiter company is ${JSON.stringify(v.recruiterCompany)}`);
-    if (JSON.stringify(v.recruiterBookmarksKept) !== bookmarksBefore) failures.push("recruiter bookmarks changed");
+    // Bookmarks are prune-only: kept set must be a subset of before (subset,
+    // not equality, because the sweep legitimately removes dead refs), every
+    // kept id must resolve, and no deleted id may survive anywhere.
+    if (v.addedBookmarks.length > 0) failures.push(`recruiter bookmarks added by this run (should only prune): ${v.addedBookmarks.join(", ")}`);
+    if (v.deadBookmarks.length > 0) failures.push(`dangling recruiter bookmarks remain: ${v.deadBookmarks.join(", ")}`);
+    if (v.globalDeleteRefs.length > 0) failures.push(`refs to deleted docs remain: ${v.globalDeleteRefs.join(", ")}`);
     if (v.counts.students !== countsBefore.students || v.counts.colleges !== countsBefore.colleges || v.counts.recruiters !== countsBefore.recruiters) {
       failures.push(`account counts changed: ${JSON.stringify({ before: countsBefore, after: v.counts })}`);
     }
@@ -608,6 +713,7 @@ async function main() {
     if (v.kmitOutOfRangeDates.length > 0) failures.push(`demo-college projects dated outside 2024-2025: ${v.kmitOutOfRangeDates.join(", ")}`);
     if (v.kmitDanglingCovers !== 0) failures.push(`${v.kmitDanglingCovers} demo-college projects still reference missing covers`);
     if (v.kmitStubRemaining !== 0) failures.push(`${v.kmitStubRemaining} Schedio stub docs remain`);
+    if (v.stragglerStudents > 0 || v.stragglerProjects > 0) failures.push(`old college-name stragglers remain: students=${v.stragglerStudents} projects=${v.stragglerProjects} (old=${JSON.stringify(oldCollegeName)})`);
     if (v.danglingRefs.length > 0) failures.push(`dangling project refs remain: ${v.danglingRefs.join(", ")}`);
     plan.verifyFailures = failures;
     plan.bookmarksBefore = JSON.parse(bookmarksBefore);
