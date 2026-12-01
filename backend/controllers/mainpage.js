@@ -234,13 +234,14 @@ const collegeprojdisplay = async (req, res) => {
     const query = { College: college };
     // Same year filter as the count/charts endpoints (#184): without it the
     // list shows every year while the hero count and charts are year-scoped.
+    // Optional like its siblings: absent/invalid term keeps the historical
+    // unfiltered behavior instead of failing callers that predate the filter.
     const term = typeof req.query.term === "string" ? req.query.term.trim() : "";
-    if (!/^\d{4}$/.test(term)) {
-      return res.status(400).json({ error: "Invalid year filter" });
+    if (/^\d{4}$/.test(term)) {
+      const startOfYear = new Date(`${term}-01-01T00:00:00.000Z`);
+      const endOfYear = new Date(`${parseInt(term, 10) + 1}-01-01T00:00:00.000Z`);
+      query.Date = { $gte: startOfYear, $lt: endOfYear };
     }
-    const startOfYear = new Date(`${term}-01-01T00:00:00.000Z`);
-    const endOfYear = new Date(`${parseInt(term, 10) + 1}-01-01T00:00:00.000Z`);
-    query.Date = { $gte: startOfYear, $lt: endOfYear };
     let sortField = "Date";
     let sortOrder = -1;
 
@@ -248,6 +249,10 @@ const collegeprojdisplay = async (req, res) => {
       sortField = "Likes";
     } else if (receivedData.sort_by === "Upload Date") {
       sortField = "Date";
+    } else if (receivedData.sort_by === "Name") {
+      // FiltersCollege offers Name sort; previously this silently fell back
+      // to Date ordering.
+      sortField = "Project_Name";
     }
 
     sortOrder = receivedData.order ? 1 : -1;
