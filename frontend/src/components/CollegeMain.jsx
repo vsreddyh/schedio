@@ -116,7 +116,15 @@ const CollegeMain = ({ checkSession }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const toggleDashboard1 = () => setIsProfileVisible((prev) => !prev);
+  // Profile panel toggle: fetch only when opening (closing must not issue a
+  // request) and serialize overlapping opens so a superseded response can
+  // neither clear loading early nor leave a stale error behind cached data.
+  const profileReqRef = useRef(0);
+  const toggleDashboard1 = () => {
+    const opening = !isProfileVisible;
+    setIsProfileVisible(opening);
+    if (opening) handlecollegedetail();
+  };
 
   const handlesearch = async (inputData) => {
     try {
@@ -258,17 +266,21 @@ const CollegeMain = ({ checkSession }) => {
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileError, setProfileError] = useState(false);
   const handlecollegedetail = async () => {
+    const reqId = ++profileReqRef.current;
+    const isLatest = () => profileReqRef.current === reqId;
     setProfileLoading(true);
     setProfileError(false);
     try {
       const response = await axios.get(`${BACKEND_URL}/en/getcollegedetails`);
+      if (!isLatest()) return; // superseded by a newer open; ignore
       setCollegedetail(response.data);
       setProfileLoaded(true);
     } catch (error) {
       console.error("error occurred:", error);
+      if (!isLatest()) return;
       setProfileError(true);
     } finally {
-      setProfileLoading(false);
+      if (isLatest()) setProfileLoading(false);
     }
   };
 
@@ -351,7 +363,9 @@ const CollegeMain = ({ checkSession }) => {
   // Upload opens the form in a new tab (keeps dashboard context), with a
   // same-tab fallback: headless/strict popup blockers silently swallow
   // window.open (no navigation, no error — #183), in which case navigating
-  // in place keeps the core college workflow reachable.
+  // in place keeps the core college workflow reachable. Blockers vary in
+  // how they fail — null return, throwing, or a stillborn Window that is
+  // already closed — so all three shapes fall back.
   const openUpload = () => {
     let popup = null;
     try {
@@ -359,7 +373,7 @@ const CollegeMain = ({ checkSession }) => {
     } catch {
       popup = null;
     }
-    if (!popup) {
+    if (!popup || popup.closed || typeof popup.closed === "undefined") {
       navigate("/ProjectUploadForm");
     }
   };
@@ -428,10 +442,7 @@ const CollegeMain = ({ checkSession }) => {
         actions={headerActions}
         userLoading={!profileLoaded}
         onNavigate={handleNavKey}
-        onProfile={() => {
-          toggleDashboard1();
-          handlecollegedetail();
-        }}
+        onProfile={toggleDashboard1}
         wide
       >
         {linkError && projid && (
@@ -450,7 +461,8 @@ const CollegeMain = ({ checkSession }) => {
             </div>
           </div>
         )}
-        {isProfileVisible && (
+        {isProfileVisible &&
+          (collegedetail?.college_name || profileLoading || profileError) && (
           <div className="mb-4 flex flex-col gap-3 rounded-xl border bg-card px-4 py-3 text-card-foreground shadow-sm sm:flex-row sm:items-center sm:justify-between">
             {collegedetail?.college_name ? (
               <>
@@ -536,10 +548,7 @@ const CollegeMain = ({ checkSession }) => {
                   </Button>
                   <Button
                     variant="outline"
-                    onClick={() => {
-                      toggleDashboard1();
-                      handlecollegedetail();
-                    }}
+                    onClick={toggleDashboard1}
                     className="rounded-full border-white/30 bg-white/10 text-white hover:bg-white/20 hover:text-white"
                   >
                     View profile
