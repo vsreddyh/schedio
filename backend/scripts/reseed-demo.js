@@ -8,11 +8,13 @@
 // Safety model (production data):
 //   * Dry-run by default (MONGODB_URL is still required: the plan is built
 //     from live data). No database writes and no disk writes without --apply.
-//   * --apply writes EJSON backups first (one file per collection under a
+//   * --apply writes EJSON backups FIRST (one file per collection under a
 //     timestamped dir), then applies. --restore <dir> replays a backup.
-//   * Every verification below runs in both modes; a failed check exits
-//     non-zero only on --apply. In dry-run, failures are listed as the gaps
-//     the run would close.
+//   * Backup/restore paths resolve under the repo root regardless of cwd,
+//     so the same relative dir works from anywhere; reusing a non-empty
+//     backup dir requires --force.
+//   * Every verification below runs in both modes and a failed check fails
+//     the apply; in dry-run failures are listed as the gaps --apply closes.
 //
 // Usage (a MongoDB URL is required for every mode, including --restore):
 //   MONGODB_URL=<uri> node backend/scripts/reseed-demo.js [--backup-dir <dir>] [--cover-photo-id <ObjectId>]
@@ -152,22 +154,32 @@ const oid = (v) => (v instanceof ObjectId ? v : new ObjectId(String(v)));
 // Repo root derived from this file's location, so backup paths do not
 // depend on the caller's cwd (npm scripts run from backend/).
 const repoRoot = (() => {
+  // The script lives at <root>/backend/scripts/reseed-demo.js, so two levels
+  // up is the repo root (verified via backend/package.json, which always
+  // sits next to it). Falls back to cwd only outside a checkout.
   const candidate = path.resolve(__dirname, "..", "..");
   try {
-    if (fs.existsSync(path.join(candidate, "package.json"))) return candidate;
+    if (fs.existsSync(path.join(candidate, "backend", "package.json"))) return candidate;
   } catch { /* fall through */ }
   return process.cwd();
 })();
 
 const resolveBackupDir = (args) => {
   const stamp = `reseed-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-  if (!args.backupDir) return path.join(repoRoot, "backups", stamp);
-  const dir = path.isAbsolute(args.backupDir) ? args.backupDir : path.join(repoRoot, args.backupDir);
+  const raw = args.backupDir || path.join("backups", stamp);
+  const dir = path.isAbsolute(raw) ? raw : path.join(repoRoot, raw);
   if (fs.existsSync(dir) && fs.readdirSync(dir).length > 0 && !args.force) {
     console.error(`Refusing to reuse non-empty backup dir ${dir}: pre-images would be overwritten by post-migration state and --restore would stop reverting to the original. Pass --force to override or pick an empty dir.`);
     process.exit(2);
   }
   return dir;
+};
+
+// --restore accepts the same relative-or-absolute forms as --backup-dir,
+// so the copy-paste round trip works from any cwd.
+const resolveRestoreDir = (args) => {
+  if (!args.restoreDir) return null;
+  return path.isAbsolute(args.restoreDir) ? args.restoreDir : path.join(repoRoot, args.restoreDir);
 };
 
 async function restoreBackup(db, dir) {
@@ -194,7 +206,7 @@ async function main() {
     await client.connect();
     const db = client.db();
     if (args.restoreDir) {
-      await restoreBackup(db, args.restoreDir);
+      await restoreBackup(db, resolveRestoreDir(args));
       return;
     }
     const dryRun = !args.apply;
@@ -330,6 +342,30 @@ async function main() {
       ? kmitProjects.filter((p) => (p.Students || []).some((s) => s && s.stuname === oldStudentName))
       : [];
 
+    // ---------- BACKUP BEFORE APPLY (apply only; a dry run writes nothing, anywhere) ----------
+    // Written before any mutation so a kill/crash/OOM mid-run still leaves
+    // a complete restore point. All pre-images were collected above, before
+    // the first write below. plan.json is written here too as an audit trail.
+    let backupDir = null;
+    if (!dryRun) {
+      backupDir = resolveBackupDir(args);
+      fs.mkdirSync(backupDir, { recursive: true });
+      const byColl = {};
+      for (const { collection, doc } of preimages.values()) {
+        (byColl[collection] = byColl[collection] || []).push(doc);
+      }
+      const manifest = { preimages: [], createdAt: new Date().toISOString(), dryRun: false };
+      for (const [collection, docs] of Object.entries(byColl)) {
+        const name = `${collection}.ejson`;
+        fs.writeFileSync(path.join(backupDir, name), EJSON.stringify(docs, { relaxed: false }));
+        manifest.preimages.push({ collection, file: name });
+      }
+      manifest.counts = { snapshots: preimages.size };
+      fs.writeFileSync(path.join(backupDir, "manifest.json"), JSON.stringify(manifest, null, 2));
+      fs.writeFileSync(path.join(backupDir, "plan.json"), JSON.stringify({ ...plan, backupDir }, null, 2));
+    }
+    plan.backupDir = backupDir;
+
     // ---------- APPLY (writes only with --apply) ----------
     if (!dryRun) {
       // Single student (identity by email; college link normalized too).
@@ -426,27 +462,6 @@ async function main() {
       if (stunameTargets.length > 0) plan.updates.push({ collection: "projects", filter: { College: { $in: demoCollegeNames }, "Students.stuname": oldStudentName }, note: `stuname '${oldStudentName}' -> '${KEEP.studentName}'` });
     }
 
-    // ---------- BACKUP (apply only; a dry run writes nothing, anywhere) ----------
-    let backupDir = null;
-    if (!dryRun) {
-      backupDir = resolveBackupDir(args);
-      fs.mkdirSync(backupDir, { recursive: true });
-      const byColl = {};
-      for (const { collection, doc } of preimages.values()) {
-        (byColl[collection] = byColl[collection] || []).push(doc);
-      }
-      const manifest = { preimages: [], createdAt: new Date().toISOString(), dryRun: false };
-      for (const [collection, docs] of Object.entries(byColl)) {
-        const name = `${collection}.ejson`;
-        fs.writeFileSync(path.join(backupDir, name), EJSON.stringify(docs, { relaxed: false }));
-        manifest.preimages.push({ collection, file: name });
-      }
-      manifest.counts = { snapshots: preimages.size };
-      fs.writeFileSync(path.join(backupDir, "manifest.json"), JSON.stringify(manifest, null, 2));
-      fs.writeFileSync(path.join(backupDir, "plan.json"), JSON.stringify({ ...plan, backupDir }, null, 2));
-    }
-    plan.backupDir = backupDir;
-
     // ---------- VERIFY (read-only in both modes) ----------
     const v = {};
     const stuNow = await students.findOne({ email_address: KEEP.studentEmail });
@@ -493,7 +508,6 @@ async function main() {
       .filter((p) => { const y = p.Date instanceof Date ? p.Date.getUTCFullYear() : new Date(p.Date).getUTCFullYear(); return !(y === 2024 || y === 2025); })
       .map((p) => String(p.Project_Name));
     v.kmitOutOfRangeDates = outOfRange;
-    v.kmitFutureDated = outOfRange.filter((t) => true).length && (await projects.countDocuments({ College: newCollegeName, Date: { $gt: new Date() } }));
     const withPhoto = await projects.find({ College: newCollegeName, photo: { $ne: null } }).project({ photo: 1 }).toArray();
     let dangling = 0;
     for (const p of withPhoto) {
@@ -530,7 +544,7 @@ async function main() {
       failures.push(`account counts changed: ${JSON.stringify({ before: countsBefore, after: v.counts })}`);
     }
     const expectedProjects = countsBefore.projects - deleteIds.length;
-    if (!dryRun && v.counts.projects !== expectedProjects) failures.push(`projects count ${v.counts.projects}, expected ${expectedProjects} (deleted ${deleteIds.length})`);
+    if (v.counts.projects !== expectedProjects) failures.push(`projects count ${v.counts.projects}, expected ${expectedProjects} (deleted ${deleteIds.length})`);
     if (v.kmit2024Count !== v.kmit2024CountJs) failures.push(`2024 count disagreement: query=${v.kmit2024Count} js=${v.kmit2024CountJs}`);
     if (v.expectedMissing.length > 0) failures.push(`expected projects missing: ${v.expectedMissing.join("; ")}`);
     if (v.kmitOutOfRangeDates.length > 0) failures.push(`demo-college projects dated outside 2024-2025: ${v.kmitOutOfRangeDates.join(", ")}`);
