@@ -418,15 +418,16 @@ const CollegeMain = ({ checkSession }) => {
           className="rounded-full bg-muted/60 pl-9"
         />
       </div>
-      <Button variant="secondary" size="sm" onClick={submitSearch} aria-busy={searching} className="shrink-0 rounded-full">
+      <Button variant="secondary" size="sm" onClick={submitSearch} aria-busy={searching} aria-label={searching ? "Searching…" : "Search"} title={searching ? "Searching…" : "Search"} className="shrink-0 rounded-full">
         {searching ? <Spinner className="h-4 w-4" /> : "Search"}
       </Button>
     </div>
   );
 
   const headerActions = (
-    <Button size="sm" onClick={openUpload} className="rounded-full shadow-lg shadow-indigo-600/25">
-      <Plus className="h-4 w-4" />
+    <Button size="sm" onClick={openUpload} aria-label="Add project" title="Add project" className="rounded-full shadow-lg shadow-indigo-600/25">
+      <Plus className="h-4 w-4" aria-hidden="true" />
+      <span className="sm:hidden">Add</span>
       <span className="hidden sm:inline">Add Project</span>
     </Button>
   );
