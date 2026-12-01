@@ -24,6 +24,7 @@ import { Separator } from "./ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 import { Skeleton } from "./ui/skeleton";
 import { EmptyState } from "./ui/empty-state";
+import { useCoverStatus, SafeImage, SafeVideo } from "./ui/cover-status";
 import {
 
   Dialog,
@@ -54,7 +55,6 @@ export default function StudentProjectProfile({ dis, ...props }) {
   // so surface an error with retry instead.
   const [loadError, setLoadError] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(null);
-  const [coverFailed, setCoverFailed] = useState(false);
 
   const exit = async () => {
     dis();
@@ -205,7 +205,10 @@ export default function StudentProjectProfile({ dis, ...props }) {
   const cover = projdata?.photo
     ? `${BACKEND_URL}/en/image/${projdata.photo}`
     : null;
-  const showCover = cover && !coverFailed;
+  // Watchdog for stalled cover streams (see useCoverStatus): without it a
+  // hanging <img> leaves a blank hero instead of the initials fallback.
+  const { showCover, markCoverLoaded, markCoverFailed } =
+    useCoverStatus(cover);
 
   const stats = [
     { icon: Heart, label: "Likes", value: key },
@@ -278,7 +281,8 @@ export default function StudentProjectProfile({ dis, ...props }) {
                   src={cover}
                   alt={projdata.Project_Name}
                   className="h-full w-full object-cover"
-                  onError={() => setCoverFailed(true)}
+                  onLoad={markCoverLoaded}
+                  onError={markCoverFailed}
                 />
               ) : (
                 <div className="flex h-full w-full items-center justify-center">
@@ -340,26 +344,17 @@ export default function StudentProjectProfile({ dis, ...props }) {
               <Card className="overflow-hidden rounded-2xl">
                 <div className="aspect-video w-full bg-muted">
                   {projdata.Video ? (
-                    <>
-                      <video
-                        className="h-full w-full"
-                        src={`${BACKEND_URL}/en/image/${projdata.Video}`}
-                        onError={(e) => {
-                          e.currentTarget.style.display = "none";
-                          const fallback = e.currentTarget.nextElementSibling;
-                          if (fallback) fallback.style.display = "";
-                        }}
-                        controls
-                      />
-                      <img
-                        src="/Plogo.png"
-                        alt="Project video unavailable"
-                        style={{ display: "none" }}
-                        className="h-full w-full object-contain"
-                      />
-                    </>
+                    <SafeVideo
+                      src={`${BACKEND_URL}/en/image/${projdata.Video}`}
+                    />
                   ) : showCover ? (
-                    <img src={cover} alt={projdata.Project_Name} className="h-full w-full object-cover" />
+                    <img
+                      src={cover}
+                      alt={projdata.Project_Name}
+                      className="h-full w-full object-cover"
+                      onLoad={markCoverLoaded}
+                      onError={markCoverFailed}
+                    />
                   ) : (
                     <div className="bg-brand-gradient flex h-full w-full items-center justify-center text-white">
                       <span className="font-display text-4xl font-bold">
@@ -371,13 +366,9 @@ export default function StudentProjectProfile({ dis, ...props }) {
                 {photolist.length > 0 && (
                   <div className="grid grid-cols-2 gap-2 p-4 sm:grid-cols-3">
                     {photolist.map((photo, index) => (
-                      <img
+                      <SafeImage
                         key={index}
                         src={`${BACKEND_URL}/en/image/${photo}`}
-                        onError={(e) => {
-                          e.currentTarget.onerror = null;
-                          e.currentTarget.src = "/Plogo.png";
-                        }}
                         alt={`Project screenshot ${index + 1}`}
                         className="aspect-video w-full rounded-xl border border-border/60 object-cover"
                       />

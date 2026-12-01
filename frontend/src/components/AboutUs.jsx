@@ -6,6 +6,7 @@ import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "./ui/card";
 import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
+import { useCoverStatus } from "./ui/cover-status";
 import { BACKEND_URL } from "../lib/backend";
 
 const team = ["Nithin", "Vishnu", "Hrishita", "Naga Sai", "Florence", "Sanjeeva"];
@@ -25,6 +26,13 @@ const sections = [
 
 const AboutUs = ({ embedded = false }) => {
     const MainTag = embedded ? "div" : "main";
+    // Stall watchdog for the shared team photo: drives AvatarImage
+    // visibility through showCover so Radix keeps toggling the fallback
+    // correctly (a plain <img> here breaks the Avatar context). Status comes
+    // from Radix's own loading callback; the timer covers hangs.
+    const { showCover, markCoverLoaded, markCoverFailed } = useCoverStatus(
+        `${BACKEND_URL}/en/image/65e55060fbd8d3ee2b6f1045`
+    );
     return (
         <div className={embedded ? "space-y-6" : "flex min-h-screen flex-col bg-background"}>
             {!embedded && (
@@ -86,11 +94,16 @@ const AboutUs = ({ embedded = false }) => {
                             {team.map((name) => (
                                 <div key={name} className="flex flex-col items-center gap-2 text-center">
                                     <Avatar className="h-16 w-16 ring-2 ring-primary/15">
-                                        <AvatarImage
-                                            src={`${BACKEND_URL}/en/image/65e55060fbd8d3ee2b6f1045`}
-                                            alt={`Team Member: ${name}`}
-                                            onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = '/Plogo.png'; }}
-                                        />
+                                        {showCover ? (
+                                            <AvatarImage
+                                                src={`${BACKEND_URL}/en/image/65e55060fbd8d3ee2b6f1045`}
+                                                alt={`Team Member: ${name}`}
+                                                onLoadingStatusChange={(status) => {
+                                                    if (status === "loaded") markCoverLoaded();
+                                                    else if (status === "error") markCoverFailed();
+                                                }}
+                                            />
+                                        ) : null}
                                         <AvatarFallback className="bg-brand-gradient font-semibold text-white">{name.slice(0, 2).toUpperCase()}</AvatarFallback>
                                     </Avatar>
                                     <p className="text-sm font-medium">{name}</p>

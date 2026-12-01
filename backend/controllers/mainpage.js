@@ -57,6 +57,77 @@ const requireGfs = (res) => {
   return true;
 };
 
+// Inactivity budget for a GridFS download: a wedged stream never errors, so
+// without this the response (and any <img> loading it) hangs forever instead
+// of failing over to the client's placeholder (#182). Fires only when the
+// socket goes quiet — a steadily streaming large file keeps flowing.
+const GRIDFS_DOWNLOAD_TIMEOUT_MS = 30000;
+
+// Pipe a GridFS file to the response with a stall guard. Missing files 404
+// (clients fall back via onError); stalled streams are destroyed and report
+// 504 if headers are unsent, or end a truncated response if bytes already
+// flowed — either way the caller fails over instead of hanging (#182).
+// Client aborts (res close) destroy the cursor promptly instead of holding
+// the GridFS cursor and serverless slot until the timer fires.
+const pipeGridFsDownload = (req, res, fileId) => {
+  const stream = gfs.openDownloadStream(fileId);
+  let settled = false;
+  const cleanup = () => {
+    if (settled) return;
+    settled = true;
+    try {
+      res.setTimeout(0);
+    } catch {
+      // Socket already gone; nothing to reset.
+    }
+  };
+  const abortStream = () => {
+    cleanup();
+    try {
+      stream.destroy();
+    } catch {
+      // Already closed; nothing to tear down.
+    }
+  };
+  try {
+    res.setTimeout(GRIDFS_DOWNLOAD_TIMEOUT_MS, () => {
+      if (settled) return;
+      abortStream();
+      if (!res.headersSent) {
+        res.status(504).json({ error: "Image timed out, try again shortly" });
+      } else {
+        // Partial bytes already flushed: end the truncated response so the
+        // client decodes a failure (and falls back) instead of waiting on a
+        // dead stream.
+        try {
+          res.end();
+        } catch {
+          // Client already gone.
+        }
+      }
+    });
+  } catch {
+    // setTimeout unsupported on this transport; stream errors still 404.
+  }
+  stream.on("error", () => {
+    if (!res.headersSent) {
+      cleanup();
+      res.status(404).json({ error: "File not found" });
+    } else {
+      // Died mid-stream after headers: end truncated output (see above).
+      abortStream();
+      try {
+        res.end();
+      } catch {
+        // Client already gone.
+      }
+    }
+  });
+  stream.on("end", cleanup);
+  res.on("close", abortStream);
+  stream.pipe(res);
+};
+
 // Field allowlists for user documents sent to clients (issue #148).
 // Passwords are excluded at the schema level; these lists additionally keep
 // every user endpoint to exactly the fields its UI consumes, so future
@@ -189,15 +260,11 @@ const image = async (req, res) => {
   try {
     if (!requireGfs(res)) return;
     const id = req.params.id;
-    if (!id || id.length !== 24) {
+    if (!ObjectId.isValid(id)) {
       return res.status(400).json({ error: "Invalid image id" });
     }
     const fileId = new mongoose.Types.ObjectId(id);
-    const stream = gfs.openDownloadStream(fileId);
-    stream.on("error", () => {
-      if (!res.headersSent) res.status(404).json({ error: "File not found" });
-    });
-    stream.pipe(res);
+    pipeGridFsDownload(req, res, fileId);
   } catch (error) {
     res.status(500).json({ error: "Failed to load image" });
   }
@@ -217,11 +284,7 @@ const commentimage = async (req, res) => {
       return res.status(404).json({ error: "Photo not found" });
     }
     const fileId = new mongoose.Types.ObjectId(String(photoid));
-    const stream = gfs.openDownloadStream(fileId);
-    stream.on("error", () => {
-      if (!res.headersSent) res.status(404).json({ error: "File not found" });
-    });
-    stream.pipe(res);
+    pipeGridFsDownload(req, res, fileId);
   } catch (error) {
     res.status(500).json({ error: "Failed to load image" });
   }

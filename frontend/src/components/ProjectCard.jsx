@@ -10,6 +10,7 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Avatar, AvatarImage, AvatarFallback } from "./ui/avatar";
 import { BACKEND_URL } from "../lib/backend";
+import { useCoverStatus } from "./ui/cover-status";
 
 function initialsOf(name = "") {
   const parts = String(name || "").trim().split(/\s+/);
@@ -21,7 +22,6 @@ function initialsOf(name = "") {
 export default function ProjectCard({ projinfo, onOpen, onLike, liked = false }) {
   // Hooks must run unconditionally on every render, including when there is
   // nothing to show yet — the early return below comes after all of them.
-  const [coverFailed, setCoverFailed] = React.useState(false);
   // Share-button feedback: idle | copied | failed. No toast system exists in
   // this repo, so the button itself flips to a transient confirmation.
   const [shareState, setShareState] = React.useState("idle");
@@ -29,11 +29,17 @@ export default function ProjectCard({ projinfo, onOpen, onLike, liked = false })
   React.useEffect(() => () => {
     if (shareTimer.current) clearTimeout(shareTimer.current);
   }, []);
+  // Watchdog for stalled cover streams (see useCoverStatus): a hanging <img>
+  // never fires onError, so without this the card keeps a blank cover.
+  const pendingCover =
+    projinfo && projinfo.photo
+      ? `${BACKEND_URL}/en/image/${projinfo.photo}`
+      : null;
+  const { showCover, markCoverLoaded, markCoverFailed } =
+    useCoverStatus(pendingCover);
   if (!projinfo) return null;
   const info = projinfo;
-  const cover = info.photo
-    ? `${BACKEND_URL}/en/image/${info.photo}`
-    : null;
+  const cover = pendingCover;
   const skills = Array.isArray(info.Skills) ? info.Skills : [];
   const likeCount = info.Likes ?? info.likes ?? 0;
   const commentCount = Array.isArray(info.Comments)
@@ -41,7 +47,6 @@ export default function ProjectCard({ projinfo, onOpen, onLike, liked = false })
     : info.commentCount ?? 0;
   const college = info.College || info.college || "";
   const date = info.Date ? new Date(info.Date).toLocaleDateString() : "";
-  const showCover = cover && !coverFailed;
   const flashShareState = (state) => {
     setShareState(state);
     if (shareTimer.current) clearTimeout(shareTimer.current);
@@ -102,7 +107,8 @@ export default function ProjectCard({ projinfo, onOpen, onLike, liked = false })
             src={cover}
             alt=""
             loading="lazy"
-            onError={() => setCoverFailed(true)}
+            onLoad={markCoverLoaded}
+            onError={markCoverFailed}
             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
           />
         ) : (
