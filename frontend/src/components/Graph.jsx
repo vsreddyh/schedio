@@ -17,7 +17,8 @@ import NothingHere from "./nothinghere";
 import ProjectCard from "./ProjectCard";
 import { BACKEND_URL } from "../lib/backend";
 
-const YEARS = Array.from({ length: 22 }, (_, i) => String(2024 - i));
+const currentYear = new Date().getFullYear();
+const YEARS = Array.from({ length: 22 }, (_, i) => String(currentYear - i));
 
 const DOUGHNUT_PALETTE = [
   "#6366f1", "#8b5cf6", "#a855f7", "#d946ef",
@@ -266,7 +267,7 @@ const Graph = ({ handleclick, receivedData, selectedYear, handleYearChange }) =>
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card className="card-lift overflow-hidden">
           <CardHeader className="flex flex-row items-center gap-3 space-y-0">
             <span className="bg-brand-gradient grid h-10 w-10 shrink-0 place-items-center rounded-xl text-white shadow-lg shadow-indigo-600/25">

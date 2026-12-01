@@ -12,10 +12,15 @@ import { Button } from './ui/button';
 import { Badge } from './ui/badge';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Alert, AlertDescription } from './ui/alert';
+import { Skeleton } from './ui/skeleton';
 import { BACKEND_URL } from "../lib/backend";
 
 const FrontPage = () => {
   const [data, setdata] = useState([]);
+  // Loading placeholder for the social-proof stats: the counts arrive from
+  // /en/count after first paint, so render shimmer skeletons until the
+  // fetch settles instead of bare dashes that read as broken (#209).
+  const [countsLoading, setCountsLoading] = useState(true);
   const location = useLocation();
   const [showExpired, setShowExpired] = useState(
     Boolean(location.state && location.state.sessionExpired)
@@ -35,6 +40,8 @@ const FrontPage = () => {
       }
     } catch (error) {
       setdata([]);
+    } finally {
+      setCountsLoading(false);
     }
   };
   useEffect(() => {
@@ -181,7 +188,11 @@ const FrontPage = () => {
               {stats.map((s) => (
                 <Card key={s.label} className="card-lift rounded-2xl border-border/70 shadow-lg shadow-indigo-600/[0.06]">
                   <CardContent className="p-5 text-center">
-                    <p className="font-display text-2xl font-bold sm:text-3xl">{s.value}</p>
+                    {countsLoading ? (
+                      <Skeleton className="mx-auto h-8 w-16 sm:h-9" aria-label={`${s.label} loading`} />
+                    ) : (
+                      <p className="font-display text-2xl font-bold sm:text-3xl">{s.value}</p>
+                    )}
                     <p className="mt-1 text-xs font-medium text-muted-foreground">{s.label}</p>
                   </CardContent>
                 </Card>
