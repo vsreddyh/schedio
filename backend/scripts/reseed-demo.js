@@ -167,6 +167,10 @@ const parseArgs = () => {
   }
   if (!args.url) { console.error("Missing MongoDB URL: set MONGODB_URL (required for every mode, including --restore)"); process.exit(2); }
   if (args.coverPhotoId && !ObjectId.isValid(args.coverPhotoId)) { console.error("Invalid --cover-photo-id"); process.exit(2); }
+  if (args.restoreDir && (args.apply || args.backupDir || args.coverPhotoId)) {
+    console.error("Conflicting flags: --restore runs alone and ignores --apply/--backup-dir/--cover-photo-id; run it by itself: MONGODB_URL=<uri> node backend/scripts/reseed-demo.js --restore <dir>");
+    process.exit(2);
+  }
   return args;
 };
 
@@ -292,10 +296,11 @@ async function main() {
 
     // Rewrite matches (plan only here).
     const rewriteMatches = [];
+    const unmatchedRules = [];
     for (const rule of PROJECT_REWRITES) {
       const found = byTitle(rule.match).filter((p) => !matchedIds.has(String(p._id)));
       if (found.length === 0) {
-        plan.warnings.push(`No KMIT project matched ${rule.match}; skipped`);
+        unmatchedRules.push(String(rule.match));
         continue;
       }
       if (found.length > 1) plan.warnings.push(`${rule.match} matched ${found.length} docs; updating all`);
@@ -303,6 +308,11 @@ async function main() {
         matchedIds.add(String(p._id));
         rewriteMatches.push({ doc: p, set: rule.set, title: `${p.Project_Name} -> ${rule.set.Project_Name}` });
       }
+    }
+    if (unmatchedRules.length > 0) {
+      throw new Error(
+        `Aborting: ${unmatchedRules.length} expected project(s) not found in the demo college, so the curated copy has nowhere to go: ${unmatchedRules.join("; ")}. Refusing to silently skip (re-run is safe once the data is present).`
+      );
     }
 
     // Solar duplicates: keep highest Likes (tie: oldest _id). Rewrite rules
@@ -315,7 +325,10 @@ async function main() {
     }
     const solarKeeper = solarCands[0] || null;
     const solarDupes = solarCands.slice(1);
-    if (solarKeeper) matchedIds.add(String(solarKeeper._id));
+    if (!solarKeeper) {
+      throw new Error("Aborting: no solar-titled demo-college project found, so there is no keeper to rewrite and nothing safe to deduplicate.");
+    }
+    matchedIds.add(String(solarKeeper._id));
 
     // Schedio stub: placeholder description only, never title alone.
     const stubCands = kmitProjects.filter(
@@ -367,9 +380,9 @@ async function main() {
       : [];
 
     // ---------- BACKUP BEFORE APPLY (apply only; a dry run writes nothing, anywhere) ----------
-    // Written before any mutation so a kill/crash/OOM mid-run still leaves
-    // a complete restore point. All pre-images were collected above, before
-    // the first write below. plan.json is written here too as an audit trail.
+    // Manifest + pre-images land before the first mutation so a kill/crash/OOM
+    // mid-run still leaves a complete restore point. plan.json is written
+    // after verify (see below), so the audited plan reflects final state.
     let backupDir = null;
     if (!dryRun) {
       backupDir = resolveBackupDir(args);
@@ -404,19 +417,22 @@ async function main() {
         await students.updateOne({ _id: student._id }, { $set: studentSet });
       }
 
-      // College + cascade (college_name is a join key).
+      // College + cascade (college_name is a join key). The bulk updates run
+      // unconditionally (not only when the college doc itself changed) so a
+      // crashed earlier run or pre-existing divergence can never leave
+      // stragglers behind; they are no-ops when everything already matches.
       if (college.college_name !== newCollegeName) {
         plan.updates.push({ collection: "colleges", _id: String(college._id), set: { college_name: newCollegeName } });
         await colleges.updateOne({ _id: college._id }, { $set: { college_name: newCollegeName } });
-        const linked = await students.countDocuments({ college_name: oldCollegeName });
-        plan.updates.push({ collection: "students", filter: { college_name: oldCollegeName }, set: { college_name: newCollegeName }, matched: linked });
-        if (linked > 0) await students.updateMany({ college_name: oldCollegeName }, { $set: { college_name: newCollegeName } });
-        const linkedProjects = await projects.countDocuments({ College: oldCollegeName });
-        plan.updates.push({ collection: "projects", filter: { College: oldCollegeName }, set: { College: newCollegeName }, matched: linkedProjects });
-        if (linkedProjects > 0) await projects.updateMany({ College: oldCollegeName }, { $set: { College: newCollegeName } });
       } else {
-        plan.warnings.push("college_name already canonical; no rename needed");
+        plan.warnings.push("college doc already canonical; cascade still swept for stragglers");
       }
+      const linked = oldCollegeName !== newCollegeName ? await students.countDocuments({ college_name: oldCollegeName }) : 0;
+      plan.updates.push({ collection: "students", filter: { college_name: oldCollegeName }, set: { college_name: newCollegeName }, matched: linked });
+      if (linked > 0) await students.updateMany({ college_name: oldCollegeName }, { $set: { college_name: newCollegeName } });
+      const linkedProjects = oldCollegeName !== newCollegeName ? await projects.countDocuments({ College: oldCollegeName }) : 0;
+      plan.updates.push({ collection: "projects", filter: { College: oldCollegeName }, set: { College: newCollegeName }, matched: linkedProjects });
+      if (linkedProjects > 0) await projects.updateMany({ College: oldCollegeName }, { $set: { College: newCollegeName } });
 
       // Recruiter display fields (bookmarks untouched).
       const recruiterSet = {};
