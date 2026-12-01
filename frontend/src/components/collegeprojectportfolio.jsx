@@ -22,6 +22,7 @@ import { Separator } from "./ui/separator";
 import { Skeleton } from "./ui/skeleton";
 import { PageHeader } from "./brand";
 import { BACKEND_URL } from "../lib/backend";
+import { SafeImage, SafeVideo } from "./ui/cover-status";
 
 export default function StudentProjectProfile({ dis, studata, handlestuclick }) {
   const projid = studata;
@@ -188,25 +189,20 @@ export default function StudentProjectProfile({ dis, studata, handlestuclick }) 
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="overflow-hidden rounded-xl border bg-black">
-                  <video
-                    className="aspect-video w-full"
-                    src={`${BACKEND_URL}/en/image/${projdata.Video}`}
-                    onError={(e) => {
-                      e.currentTarget.style.display = "none";
-                      const fallback = e.currentTarget.nextElementSibling;
-                      if (fallback) fallback.style.display = "";
-                    }}
-                    controls
-                  />
-                  <img src="/Plogo.png" alt="Project video unavailable" style={{ display: "none", maxWidth: "100%" }} />
+                  {projdata.Video ? (
+                    <SafeVideo
+                      src={`${BACKEND_URL}/en/image/${projdata.Video}`}
+                    />
+                  ) : (
+                    <img src="/Plogo.png" alt="No video attached" className="aspect-video w-full object-contain" />
+                  )}
                 </div>
                 {photolist.length > 0 && (
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                     {photolist.map((photo, index) => (
-                      <img
+                      <SafeImage
                         key={index}
                         src={`${BACKEND_URL}/en/image/${photo}`}
-                        onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = "/Plogo.png"; }}
                         alt={`Project attachment ${index + 1}`}
                         loading="lazy"
                         className="card-lift h-28 w-full rounded-lg border object-cover"

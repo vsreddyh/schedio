@@ -65,11 +65,14 @@ const GRIDFS_DOWNLOAD_TIMEOUT_MS = 30000;
 
 // Pipe a GridFS file to the response with a stall guard. Missing files 404
 // (clients fall back via onError); stalled streams are destroyed and report
-// 504 if headers are unsent, so callers never hang.
-const pipeGridFsDownload = (res, fileId) => {
+// 504 if headers are unsent, or end a truncated response if bytes already
+// flowed — either way the caller fails over instead of hanging (#182).
+// Client aborts (res close) destroy the cursor promptly instead of holding
+// the GridFS cursor and serverless slot until the timer fires.
+const pipeGridFsDownload = (req, res, fileId) => {
   const stream = gfs.openDownloadStream(fileId);
   let settled = false;
-  const done = () => {
+  const cleanup = () => {
     if (settled) return;
     settled = true;
     try {
@@ -78,12 +81,29 @@ const pipeGridFsDownload = (res, fileId) => {
       // Socket already gone; nothing to reset.
     }
   };
+  const abortStream = () => {
+    cleanup();
+    try {
+      stream.destroy();
+    } catch {
+      // Already closed; nothing to tear down.
+    }
+  };
   try {
     res.setTimeout(GRIDFS_DOWNLOAD_TIMEOUT_MS, () => {
-      stream.destroy();
+      if (settled) return;
+      abortStream();
       if (!res.headersSent) {
-        done();
         res.status(504).json({ error: "Image timed out, try again shortly" });
+      } else {
+        // Partial bytes already flushed: end the truncated response so the
+        // client decodes a failure (and falls back) instead of waiting on a
+        // dead stream.
+        try {
+          res.end();
+        } catch {
+          // Client already gone.
+        }
       }
     });
   } catch {
@@ -91,11 +111,20 @@ const pipeGridFsDownload = (res, fileId) => {
   }
   stream.on("error", () => {
     if (!res.headersSent) {
-      done();
+      cleanup();
       res.status(404).json({ error: "File not found" });
+    } else {
+      // Died mid-stream after headers: end truncated output (see above).
+      abortStream();
+      try {
+        res.end();
+      } catch {
+        // Client already gone.
+      }
     }
   });
-  stream.on("end", done);
+  stream.on("end", cleanup);
+  res.on("close", abortStream);
   stream.pipe(res);
 };
 
@@ -235,7 +264,7 @@ const image = async (req, res) => {
       return res.status(400).json({ error: "Invalid image id" });
     }
     const fileId = new mongoose.Types.ObjectId(id);
-    pipeGridFsDownload(res, fileId);
+    pipeGridFsDownload(req, res, fileId);
   } catch (error) {
     res.status(500).json({ error: "Failed to load image" });
   }
@@ -255,7 +284,7 @@ const commentimage = async (req, res) => {
       return res.status(404).json({ error: "Photo not found" });
     }
     const fileId = new mongoose.Types.ObjectId(String(photoid));
-    pipeGridFsDownload(res, fileId);
+    pipeGridFsDownload(req, res, fileId);
   } catch (error) {
     res.status(500).json({ error: "Failed to load image" });
   }

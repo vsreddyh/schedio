@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-
 // Cover art streams from GridFS, which can stall on a wedged connection: a
 // stalled <img> never fires onError, so without a watchdog the card keeps a
 // blank cover forever (#182: complete=false, naturalWidth=0). Treat "not
@@ -43,4 +42,64 @@ export function useCoverStatus(cover, timeoutMs = 10000) {
       setFailed(true);
     },
   };
+}
+
+// <img> with a hang watchdog and error fallback. A stalled GridFS stream
+// never fires onError, so without this galleries keep broken/blank tiles
+// (#182). Failed or missing sources render fallbackSrc (default /Plogo.png,
+// matching the existing gallery behavior); the fallback itself carries no
+// error handler, so a missing placeholder cannot loop.
+export function SafeImage({
+  src,
+  alt = "",
+  fallbackSrc = "/Plogo.png",
+  timeoutMs = 10000,
+  ...imgProps
+}) {
+  const { showCover, markCoverLoaded, markCoverFailed } = useCoverStatus(
+    src,
+    timeoutMs
+  );
+  if (!showCover) {
+    return <img src={fallbackSrc} alt={alt} {...imgProps} />;
+  }
+  return (
+    <img
+      src={src}
+      alt={alt}
+      onLoad={markCoverLoaded}
+      onError={markCoverFailed}
+      {...imgProps}
+    />
+  );
+}
+
+// <video> with the same hang watchdog: without it a stalled stream leaves a
+// black box (video has no useful error event for stalls). Failure hides the
+// player and shows the Plogo placeholder, mirroring the existing onError
+// behavior in the detail views.
+export function SafeVideo({ src, timeoutMs = 10000, className = "h-full w-full" }) {
+  const {
+    showCover: showVideo,
+    markCoverLoaded: markVideoReady,
+    markCoverFailed: markVideoFailed,
+  } = useCoverStatus(src, timeoutMs);
+  if (!showVideo) {
+    return (
+      <img
+        src="/Plogo.png"
+        alt="Project video unavailable"
+        className="h-full w-full object-contain"
+      />
+    );
+  }
+  return (
+    <video
+      className={className}
+      src={src}
+      onLoadedData={markVideoReady}
+      onError={markVideoFailed}
+      controls
+    />
+  );
 }
