@@ -232,6 +232,15 @@ const collegeprojdisplay = async (req, res) => {
       return res.status(400).json({ error: "Missing display options" });
     }
     const query = { College: college };
+    // Same year filter as the count/charts endpoints (#184): without it the
+    // list shows every year while the hero count and charts are year-scoped.
+    const term = typeof req.query.term === "string" ? req.query.term.trim() : "";
+    if (!/^\d{4}$/.test(term)) {
+      return res.status(400).json({ error: "Invalid year filter" });
+    }
+    const startOfYear = new Date(`${term}-01-01T00:00:00.000Z`);
+    const endOfYear = new Date(`${parseInt(term, 10) + 1}-01-01T00:00:00.000Z`);
+    query.Date = { $gte: startOfYear, $lt: endOfYear };
     let sortField = "Date";
     let sortOrder = -1;
 

@@ -39,13 +39,13 @@ const Graph = ({ handleclick, receivedData, selectedYear, handleYearChange }) =>
   useEffect(() => {
     getproj();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [receivedData]);
+  }, [receivedData, selectedYear]);
 
   const getproj = async () => {
     try {
       setLoading(true);
       const response = await axios.post(
-        `${BACKEND_URL}/en/collegeprojectsdisplay`,
+        `${BACKEND_URL}/en/collegeprojectsdisplay?term=${encodeURIComponent(selectedYear)}`,
         { receivedData }
       );
       setsuggestions(response.data.list);
