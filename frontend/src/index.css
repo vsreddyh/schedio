@@ -135,13 +135,14 @@
 /* Horizontally scrollable chip/tab rows: the OS scrollbar is invisible on
    touch devices, so a clipped label reads as broken instead of scrollable
    (#187). Hide the scrollbar track and fade the trailing edge as the scroll
-   affordance instead. */
+   affordance instead. The fade zone is deliberately wide (3.5rem): at 390px
+   the 2rem fade read as a hard cut (#206). */
 @utility scroll-x-fade {
   overflow-x: auto;
   scrollbar-width: none;
   -ms-overflow-style: none;
-  -webkit-mask-image: linear-gradient(to right, black 0, black calc(100% - 2rem), transparent 100%);
-  mask-image: linear-gradient(to right, black 0, black calc(100% - 2rem), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, black 0, black calc(100% - 3.5rem), transparent 100%);
+  mask-image: linear-gradient(to right, black 0, black calc(100% - 3.5rem), transparent 100%);
 
   &::-webkit-scrollbar {
     display: none;

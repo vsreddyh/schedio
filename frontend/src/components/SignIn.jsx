@@ -74,10 +74,6 @@ export default function SignIn({ setUserData }) {
                     <Link to="/wru" className="font-medium text-primary hover:underline">
                         Create an account
                     </Link>
-                    <span className="mx-2">·</span>
-                    <Link to="/forgot-password" className="font-medium text-primary hover:underline">
-                        Forgot password?
-                    </Link>
                     <div className="mt-2">
                         By logging in you accept our{' '}
                         <Link to="/t&c" className="underline">
