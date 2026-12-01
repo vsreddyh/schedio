@@ -82,7 +82,7 @@ function HRMAIN({ checkSession }) {
   const handleDomainClick = async (data) => {
     try {
       const result = await runGuardedSearch((signal) =>
-        axios.get(`${BACKEND_URL}/en/getdomainbyclick?term=${encodeURIComponent(data)}`, { signal })
+        axios.get(`${BACKEND_URL}/en/getdomainbyclick?term=${encodeURIComponent(data)}`, { signal, timeout: HR_SEARCH_TIMEOUT_MS })
       );
       if (result === null) {
         return;
@@ -110,6 +110,21 @@ function HRMAIN({ checkSession }) {
   // lists/empty states, so without this a failed search leaves the previous
   // view (or skeletons) with no explanation and no retry.
   const [searchError, setSearchError] = useState(null);
+  // Last submitted search, so "Try again" re-runs the failed query/type
+  // instead of whatever the controls happen to hold now (the user may have
+  // switched the search type after the failure).
+  const lastSearchRef = useRef(null);
+  const retrySearch = () => {
+    const last = lastSearchRef.current;
+    if (!last || !String(last.query || "").trim()) {
+      setSearchError(null);
+      return;
+    }
+    setQuery(last.query);
+    setSearchType(last.kind === "student" ? "Student Search" : "Project Search");
+    if (last.kind === "student") handlestusearch(last.query);
+    else handlesearch(last.query);
+  };
   const searchAbortRef = useRef(null);
   const [searching, setSearching] = useState(false);
   const runGuardedSearch = async (request) => {
@@ -146,11 +161,14 @@ function HRMAIN({ checkSession }) {
   // Cancels any in-flight guarded request and retires its generation: a
   // response that already resolved (so abort() cannot stop it) still fails
   // the ref-identity check in runGuardedSearch and is ignored instead of
-  // overwriting the view we are navigating to.
+  // overwriting the view we are navigating to. Also drops any search error
+  // banner: it belongs to the view being left, and "Try again" must never
+  // re-run a stale query over unrelated content.
   const cancelSearch = () => {
     searchAbortRef.current?.abort();
     searchAbortRef.current = null;
     setSearching(false);
+    setSearchError(null);
   };
 
   // Every view transition goes through here so a stale in-flight request can
@@ -163,6 +181,7 @@ function HRMAIN({ checkSession }) {
 
   const handlestusearch = async (data) => {
     setSearchError(null);
+    lastSearchRef.current = { kind: "student", query: data };
     try {
       const queryString = `?type=${encodeURIComponent("Student Search")}&search=${encodeURIComponent(data)}`;
       const result = await runGuardedSearch((signal) =>
@@ -203,7 +222,7 @@ function HRMAIN({ checkSession }) {
     try {
       const queryParams = new URLSearchParams({ ...receivedData, page: currentPage });
       const data = await runGuardedSearch((signal) =>
-        axios.get(`${BACKEND_URL}/en/projects?${queryParams}`, { signal })
+        axios.get(`${BACKEND_URL}/en/projects?${queryParams}`, { signal, timeout: HR_SEARCH_TIMEOUT_MS })
       );
       if (data === null) {
         return;
@@ -263,6 +282,7 @@ function HRMAIN({ checkSession }) {
 
   const handlesearch = async (inputData) => {
     setSearchError(null);
+    lastSearchRef.current = { kind: "project", query: inputData };
     try {
       const result = await runGuardedSearch((signal) =>
         axios.get(`${BACKEND_URL}/en/getsearchbyclick?term=${encodeURIComponent(inputData)}`, { signal, timeout: HR_SEARCH_TIMEOUT_MS })
@@ -300,7 +320,7 @@ function HRMAIN({ checkSession }) {
   const ShowBookmarks = async () => {
     try {
       const data = await runGuardedSearch((signal) =>
-        axios.get(`${BACKEND_URL}/en/getbookmarks`, { signal })
+        axios.get(`${BACKEND_URL}/en/getbookmarks`, { signal, timeout: HR_SEARCH_TIMEOUT_MS })
       );
       if (data === null) {
         return;
@@ -442,7 +462,7 @@ function HRMAIN({ checkSession }) {
 
   const headerSearch = (
     <div className="flex w-full min-w-0 items-center gap-2">
-      <Select value={searchType} onValueChange={setSearchType}>
+      <Select value={searchType} onValueChange={(value) => { setSearchType(value); if (searchError) setSearchError(null); }}>
         <SelectTrigger className="flex w-[110px] shrink-0 rounded-full bg-muted/60 sm:w-[150px]">
           <SelectValue placeholder="Search type" />
         </SelectTrigger>
@@ -457,7 +477,7 @@ function HRMAIN({ checkSession }) {
           type="search"
           placeholder="Search for projects or students"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => { setQuery(event.target.value); if (searchError) setSearchError(null); }}
           onKeyDown={(event) => {
             if (event.key === "Enter") submitSearch();
           }}
@@ -570,7 +590,7 @@ function HRMAIN({ checkSession }) {
           <div className="mb-4 flex flex-col gap-3 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm sm:flex-row sm:items-center" role="alert">
             <p className="flex min-w-0 flex-1 items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
-              <span className="truncate">Couldn&apos;t open this link. Check your connection and try again.</span>
+              <span>Couldn&apos;t open this link. Check your connection and try again.</span>
             </p>
             <div className="flex shrink-0 gap-2">
               <Button size="sm" onClick={() => { setLinkError(false); fetchData(); }} className="rounded-full">
@@ -663,14 +683,14 @@ function HRMAIN({ checkSession }) {
           </Card>
         )}
 
-        {searchError && (
+        {searchError && inSearchView && (
           <div className="mb-4 flex flex-col gap-3 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm sm:flex-row sm:items-center" role="alert">
             <p className="flex min-w-0 flex-1 items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
-              <span className="truncate">{searchError}</span>
+              <span>{searchError}</span>
             </p>
             <div className="flex shrink-0 gap-2">
-              <Button size="sm" onClick={() => submitSearch()} className="rounded-full">
+              <Button size="sm" onClick={retrySearch} className="rounded-full">
                 Try again
               </Button>
               <Button variant="outline" size="sm" onClick={() => setSearchError(null)} className="rounded-full">
