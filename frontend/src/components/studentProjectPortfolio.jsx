@@ -24,6 +24,7 @@ import { Separator } from "./ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 import { Skeleton } from "./ui/skeleton";
 import { EmptyState } from "./ui/empty-state";
+import { useCoverStatus } from "./ui/cover-status";
 import {
 
   Dialog,
@@ -54,7 +55,6 @@ export default function StudentProjectProfile({ dis, ...props }) {
   // so surface an error with retry instead.
   const [loadError, setLoadError] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(null);
-  const [coverFailed, setCoverFailed] = useState(false);
 
   const exit = async () => {
     dis();
@@ -205,7 +205,10 @@ export default function StudentProjectProfile({ dis, ...props }) {
   const cover = projdata?.photo
     ? `${BACKEND_URL}/en/image/${projdata.photo}`
     : null;
-  const showCover = cover && !coverFailed;
+  // Watchdog for stalled cover streams (see useCoverStatus): without it a
+  // hanging <img> leaves a blank hero instead of the initials fallback.
+  const { showCover, markCoverLoaded, markCoverFailed } =
+    useCoverStatus(cover);
 
   const stats = [
     { icon: Heart, label: "Likes", value: key },
@@ -278,7 +281,8 @@ export default function StudentProjectProfile({ dis, ...props }) {
                   src={cover}
                   alt={projdata.Project_Name}
                   className="h-full w-full object-cover"
-                  onError={() => setCoverFailed(true)}
+                  onLoad={markCoverLoaded}
+                  onError={markCoverFailed}
                 />
               ) : (
                 <div className="flex h-full w-full items-center justify-center">

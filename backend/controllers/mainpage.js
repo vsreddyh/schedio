@@ -57,6 +57,48 @@ const requireGfs = (res) => {
   return true;
 };
 
+// Inactivity budget for a GridFS download: a wedged stream never errors, so
+// without this the response (and any <img> loading it) hangs forever instead
+// of failing over to the client's placeholder (#182). Fires only when the
+// socket goes quiet — a steadily streaming large file keeps flowing.
+const GRIDFS_DOWNLOAD_TIMEOUT_MS = 30000;
+
+// Pipe a GridFS file to the response with a stall guard. Missing files 404
+// (clients fall back via onError); stalled streams are destroyed and report
+// 504 if headers are unsent, so callers never hang.
+const pipeGridFsDownload = (res, fileId) => {
+  const stream = gfs.openDownloadStream(fileId);
+  let settled = false;
+  const done = () => {
+    if (settled) return;
+    settled = true;
+    try {
+      res.setTimeout(0);
+    } catch {
+      // Socket already gone; nothing to reset.
+    }
+  };
+  try {
+    res.setTimeout(GRIDFS_DOWNLOAD_TIMEOUT_MS, () => {
+      stream.destroy();
+      if (!res.headersSent) {
+        done();
+        res.status(504).json({ error: "Image timed out, try again shortly" });
+      }
+    });
+  } catch {
+    // setTimeout unsupported on this transport; stream errors still 404.
+  }
+  stream.on("error", () => {
+    if (!res.headersSent) {
+      done();
+      res.status(404).json({ error: "File not found" });
+    }
+  });
+  stream.on("end", done);
+  stream.pipe(res);
+};
+
 // Field allowlists for user documents sent to clients (issue #148).
 // Passwords are excluded at the schema level; these lists additionally keep
 // every user endpoint to exactly the fields its UI consumes, so future
@@ -189,15 +231,11 @@ const image = async (req, res) => {
   try {
     if (!requireGfs(res)) return;
     const id = req.params.id;
-    if (!id || id.length !== 24) {
+    if (!ObjectId.isValid(id)) {
       return res.status(400).json({ error: "Invalid image id" });
     }
     const fileId = new mongoose.Types.ObjectId(id);
-    const stream = gfs.openDownloadStream(fileId);
-    stream.on("error", () => {
-      if (!res.headersSent) res.status(404).json({ error: "File not found" });
-    });
-    stream.pipe(res);
+    pipeGridFsDownload(res, fileId);
   } catch (error) {
     res.status(500).json({ error: "Failed to load image" });
   }
@@ -217,11 +255,7 @@ const commentimage = async (req, res) => {
       return res.status(404).json({ error: "Photo not found" });
     }
     const fileId = new mongoose.Types.ObjectId(String(photoid));
-    const stream = gfs.openDownloadStream(fileId);
-    stream.on("error", () => {
-      if (!res.headersSent) res.status(404).json({ error: "File not found" });
-    });
-    stream.pipe(res);
+    pipeGridFsDownload(res, fileId);
   } catch (error) {
     res.status(500).json({ error: "Failed to load image" });
   }
