@@ -12,6 +12,7 @@ import {
   Trash2,
   Eye,
   CalendarDays,
+  RotateCcw,
 } from "lucide-react";
 import { PageHeader } from "./brand";
 import { Card, CardContent, CardHeader, CardTitle } from "./ui/card";
@@ -47,6 +48,11 @@ export default function StudentProjectProfile({ dis, ...props }) {
   const [studid, setstudid] = useState("");
   const [projdata, setprojdata] = useState(null);
   const [loading, setLoading] = useState(true);
+  // Detail fetch failure (network/5xx, unknown id): unlike the deep-link
+  // path (which keeps the URL + retry banner in HomeComponents), a direct
+  // state-open with a dead fetch would strand the view on skeletons (#181),
+  // so surface an error with retry instead.
+  const [loadError, setLoadError] = useState(false);
   const [pendingDelete, setPendingDelete] = useState(null);
   const [coverFailed, setCoverFailed] = useState(false);
 
@@ -174,11 +180,23 @@ export default function StudentProjectProfile({ dis, ...props }) {
       setskills(response.data.Skills || []);
       setstudents(response.data.Students || []);
       setKey(response.data.Likes);
+      setLoadError(false);
+    } catch (error) {
+      console.error("Error fetching project data:", error);
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
   };
+  const retryLoad = () => {
+    setLoadError(false);
+    setLoading(true);
+    getstudentdetails();
+    fetchData();
+  };
   useEffect(() => {
+    setLoadError(false);
+    setLoading(true);
     getstudentdetails();
     fetchData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -227,12 +245,29 @@ export default function StudentProjectProfile({ dis, ...props }) {
         }
       />
 
-      {loading || !projdata ? (
+      {loading ? (
         <div className="space-y-3">
           <Skeleton className="aspect-video w-full rounded-2xl" />
           <Skeleton className="h-6 w-1/2" />
           <Skeleton className="h-4 w-full" />
         </div>
+      ) : loadError || !projdata ? (
+        <EmptyState
+          title="Couldn't load this project"
+          description="Check your connection and try again, or go back to the feed."
+          action={
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button size="sm" onClick={retryLoad} className="rounded-full">
+                <RotateCcw className="h-4 w-4" />
+                Try again
+              </Button>
+              <Button size="sm" variant="outline" onClick={exit} className="rounded-full">
+                <ArrowLeft className="h-4 w-4" />
+                Go back
+              </Button>
+            </div>
+          }
+        />
       ) : (
         <>
           {/* Hero header */}
