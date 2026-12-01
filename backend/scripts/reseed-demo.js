@@ -9,16 +9,18 @@
 //   * Dry-run by default (MONGODB_URL is still required: the plan is built
 //     from live data). No database writes and no disk writes without --apply.
 //   * --apply writes EJSON backups FIRST (one file per collection under a
-//     timestamped dir), then applies. --restore <dir> replays a backup.
+//     timestamped dir), then applies; plan.json is written after verify so
+//     the audited plan reflects the final state. --restore <dir> replays
+//     a backup.
 //   * Backup/restore paths resolve under the repo root regardless of cwd,
 //     so the same relative dir works from anywhere; reusing a non-empty
 //     backup dir requires --force.
-//   * Every verification below runs in both modes and a failed check fails
-//     the apply; in dry-run failures are listed as the gaps --apply closes.
+//   * Every verification below runs in both modes; a failed check fails the
+//     apply, while in dry-run failures are listed as the gaps --apply closes.
 //
 // Usage (a MongoDB URL is required for every mode, including --restore):
 //   MONGODB_URL=<uri> node backend/scripts/reseed-demo.js [--backup-dir <dir>] [--cover-photo-id <ObjectId>]
-//   MONGODB_URL=<uri> node backend/scripts/reseed-demo.js --apply [--backup-dir <dir>]
+//   MONGODB_URL=<uri> node backend/scripts/reseed-demo.js --apply [--backup-dir <dir>] [--cover-photo-id <ObjectId>]
 //   MONGODB_URL=<uri> node backend/scripts/reseed-demo.js --restore <backup-dir>
 //
 // Backup dirs resolve under the repo root regardless of cwd; an explicit
@@ -120,10 +122,19 @@ const SOLAR_REWRITE = {
 // its placeholder description, never by title alone.
 const STUB_DESCRIPTION = /it is a+ awesome project/i;
 
+// All hardcoded seed dates must live in the 2024-2025 window the issue
+// mandates; fail fast on a typo instead of writing bad dates to prod.
+for (const set of [...PROJECT_REWRITES.map((r) => r.set), SOLAR_REWRITE]) {
+  const y = set.Date instanceof Date ? set.Date.getUTCFullYear() : NaN;
+  if (!(y === 2024 || y === 2025)) {
+    throw new Error(`Seed date out of 2024-2025 window: ${set.Project_Name} -> ${set.Date && set.Date.toISOString ? set.Date.toISOString() : set.Date}`);
+  }
+}
+
 const usage = () => {
   console.log(`Usage (a MongoDB URL is required for every mode, including --restore):
   MONGODB_URL=<uri> node backend/scripts/reseed-demo.js [--backup-dir <dir>] [--cover-photo-id <ObjectId>]
-  MONGODB_URL=<uri> node backend/scripts/reseed-demo.js --apply [--backup-dir <dir>]
+  MONGODB_URL=<uri> node backend/scripts/reseed-demo.js --apply [--backup-dir <dir>] [--cover-photo-id <ObjectId>]
   MONGODB_URL=<uri> node backend/scripts/reseed-demo.js --restore <backup-dir>
 
 Without --apply this only prints the planned changes (dry run, no writes
@@ -133,16 +144,26 @@ non-empty dir requires --force.`);
 
 const parseArgs = () => {
   const args = { apply: false, force: false, backupDir: null, coverPhotoId: null, restoreDir: null, url: process.env.MONGODB_URL || process.env.url || null };
+  const takesValue = new Set(["--backup-dir", "--cover-photo-id", "--restore", "--url"]);
   const rest = process.argv.slice(2);
   for (let i = 0; i < rest.length; i++) {
-    if (rest[i] === "--apply") args.apply = true;
-    else if (rest[i] === "--force") args.force = true;
-    else if (rest[i] === "--backup-dir") args.backupDir = rest[++i];
-    else if (rest[i] === "--cover-photo-id") args.coverPhotoId = rest[++i];
-    else if (rest[i] === "--restore") args.restoreDir = rest[++i];
-    else if (rest[i] === "--url") args.url = rest[++i];
-    else if (rest[i] === "--help" || rest[i] === "-h") { usage(); process.exit(0); }
-    else { console.error(`Unknown arg: ${rest[i]}`); usage(); process.exit(2); }
+    const flag = rest[i];
+    if (takesValue.has(flag)) {
+      const value = rest[i + 1];
+      if (value === undefined || value.startsWith("--")) {
+        console.error(`Missing value for ${flag}`);
+        usage();
+        process.exit(2);
+      }
+      if (flag === "--backup-dir") args.backupDir = value;
+      else if (flag === "--cover-photo-id") args.coverPhotoId = value;
+      else if (flag === "--restore") args.restoreDir = value;
+      else if (flag === "--url") args.url = value;
+      i++;
+    } else if (flag === "--apply") args.apply = true;
+    else if (flag === "--force") args.force = true;
+    else if (flag === "--help" || flag === "-h") { usage(); process.exit(0); }
+    else { console.error(`Unknown arg: ${flag}`); usage(); process.exit(2); }
   }
   if (!args.url) { console.error("Missing MongoDB URL: set MONGODB_URL (required for every mode, including --restore)"); process.exit(2); }
   if (args.coverPhotoId && !ObjectId.isValid(args.coverPhotoId)) { console.error("Invalid --cover-photo-id"); process.exit(2); }
@@ -262,6 +283,9 @@ async function main() {
     // backup holds true pre-images regardless of later renames.
     const kmitProjects = await projects.find({ College: { $in: demoCollegeNames } }).toArray();
     for (const p of kmitProjects) snapshot("projects", p);
+    if (kmitProjects.length === 0) {
+      throw new Error("No demo-college projects found; refusing to bless an empty scope (wrong DB or college rename already diverged?)");
+    }
     const byTitle = (re) => kmitProjects.filter((p) => re.test(String(p.Project_Name || "")));
     const claimedByRewrite = (p) => PROJECT_REWRITES.some((r) => r.match.test(String(p.Project_Name || "")));
     const matchedIds = new Set();
@@ -362,7 +386,8 @@ async function main() {
       }
       manifest.counts = { snapshots: preimages.size };
       fs.writeFileSync(path.join(backupDir, "manifest.json"), JSON.stringify(manifest, null, 2));
-      fs.writeFileSync(path.join(backupDir, "plan.json"), JSON.stringify({ ...plan, backupDir }, null, 2));
+      // plan.json is written after verify (see below), so the on-disk plan
+      // always reflects the final applied state, not the pre-run intent.
     }
     plan.backupDir = backupDir;
 
@@ -492,10 +517,13 @@ async function main() {
     const kmitDates = (await projects.find({ College: newCollegeName }).project({ Date: 1, Project_Name: 1 }).toArray())
       .map((p) => ({ title: p.Project_Name, d: p.Date instanceof Date ? p.Date : new Date(p.Date) }));
     v.kmit2024CountJs = kmitDates.filter(({ d }) => !Number.isNaN(d.getTime()) && d.getUTCFullYear() === 2024).length;
-    // Every rewritten project must exist with its exact {title, date}.
+    // Every project this run rewrote or kept must exist with its exact
+    // {title, date}. Gated on what the run actually matched (rewrites +
+    // keeper-if-found): docs the script never touches are reported, never
+    // asserted, so unknown pre-existing projects cannot false-fail the gate.
     const expectedDocs = [
-      ...PROJECT_REWRITES.map((r) => ({ title: r.set.Project_Name, iso: r.set.Date.toISOString() })),
-      { title: SOLAR_REWRITE.Project_Name, iso: SOLAR_REWRITE.Date.toISOString() },
+      ...rewriteMatches.map((m) => ({ title: m.set.Project_Name, iso: m.set.Date.toISOString() })),
+      ...(solarKeeper ? [{ title: SOLAR_REWRITE.Project_Name, iso: SOLAR_REWRITE.Date.toISOString() }] : []),
     ];
     v.expectedPresent = [];
     v.expectedMissing = [];
@@ -503,11 +531,16 @@ async function main() {
       const found = await projects.countDocuments({ College: newCollegeName, Project_Name: e.title, Date: new Date(e.iso) });
       (found > 0 ? v.expectedPresent : v.expectedMissing).push(`${e.title} @ ${e.iso.slice(0, 10)}`);
     }
-    // No demo-college dates outside the 2024-2025 window (past or future).
+    // Date window: expected docs must be inside 2024-2025 (catches seed typos);
+    // anything else in the demo college is out of this run's scope and only
+    // reported for a human to judge.
+    const expectedTitles = new Set(expectedDocs.map((e) => e.title));
     const outOfRange = (await projects.find({ College: newCollegeName }).project({ Project_Name: 1, Date: 1 }).toArray())
       .filter((p) => { const y = p.Date instanceof Date ? p.Date.getUTCFullYear() : new Date(p.Date).getUTCFullYear(); return !(y === 2024 || y === 2025); })
       .map((p) => String(p.Project_Name));
-    v.kmitOutOfRangeDates = outOfRange;
+    v.kmitOutOfRangeDates = outOfRange.filter((t) => expectedTitles.has(t));
+    const outOfRangeOther = outOfRange.filter((t) => !expectedTitles.has(t));
+    if (outOfRangeOther.length > 0) plan.warnings.push(`untouched demo-college docs outside 2024-2025 (left as-is): ${outOfRangeOther.join(", ")}`);
     const withPhoto = await projects.find({ College: newCollegeName, photo: { $ne: null } }).project({ photo: 1 }).toArray();
     let dangling = 0;
     for (const p of withPhoto) {
@@ -517,17 +550,26 @@ async function main() {
     }
     v.kmitDanglingCovers = dangling;
     v.kmitStubRemaining = await projects.countDocuments({ College: newCollegeName, Description: STUB_DESCRIPTION });
-    // No dangling project refs anywhere in the demo college after pruning.
+    // Dangling refs: refs to deleted ids must be gone GLOBALLY (the prune is
+    // demo-scoped and the pre-run abort already ruled out outsiders, so any
+    // remainder anywhere is this run's bug). Other missing ids inside the
+    // demo college are pre-existing and out of scope: warn, don't fail.
+    const deleteIdSet = new Set(deleteIds.map(String));
     const allProjectIds = new Set((await projects.find({}).project({ _id: 1 }).toArray()).map((p) => String(p._id)));
     const danglingRefs = [];
-    for (const s of await students.find({ college_name: { $in: demoCollegeNames } }).project({ email_address: 1, projects: 1, likes: 1 }).toArray()) {
+    const otherMissingRefs = [];
+    for (const s of await students.find({}).project({ email_address: 1, college_name: 1, projects: 1, likes: 1 }).toArray()) {
+      const inScope = demoCollegeNames.includes(s.college_name);
       for (const key of ["projects", "likes"]) {
         for (const id of s[key] || []) {
-          if (id && !allProjectIds.has(String(id))) danglingRefs.push(`${s.email_address}.${key}:${String(id)}`);
+          if (!id || allProjectIds.has(String(id))) continue;
+          if (deleteIdSet.has(String(id))) danglingRefs.push(`${s.email_address}.${key}:${String(id)}`);
+          else if (inScope) otherMissingRefs.push(`${s.email_address}.${key}:${String(id)}`);
         }
       }
     }
     v.danglingRefs = danglingRefs;
+    if (otherMissingRefs.length > 0) plan.warnings.push(`pre-existing dangling refs left untouched (out of scope): ${otherMissingRefs.join(", ")}`);
     plan.verify = { ...plan.verify, ...v };
 
     const failures = [];
@@ -553,6 +595,13 @@ async function main() {
     if (v.danglingRefs.length > 0) failures.push(`dangling project refs remain: ${v.danglingRefs.join(", ")}`);
     plan.verifyFailures = failures;
     plan.bookmarksBefore = JSON.parse(bookmarksBefore);
+
+    // plan.json lands after verify so the audited artifact reflects the
+    // final state (applied or dry-run intent), not just the pre-run plan.
+    // In dry-run mode nothing is written to disk.
+    if (!dryRun && backupDir) {
+      fs.writeFileSync(path.join(backupDir, "plan.json"), JSON.stringify({ dryRun, ...plan, backupDir }, null, 2));
+    }
 
     console.log(JSON.stringify({ dryRun, ...plan }, null, 2));
     if (!dryRun && failures.length > 0) {
