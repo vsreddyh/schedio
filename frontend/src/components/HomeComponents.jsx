@@ -210,10 +210,16 @@ export default function HomeComponents({ checkSession }) {
     setLikedError(false);
     handleOptionClick(0);
   };
+  // Open a project: optimistic state for an instant render plus a deep-link
+  // navigation so the detail view is refresh/share/back-button safe (#181)
+  // and survives any state reset. The [projid] effect validates the id via
+  // /en/validateurl (invalid → clean /main, network failure → retry banner).
   const handleclick = (data) => {
+    if (!data) return;
     setPrevdisplay(display);
     setDisplay(4);
     setSendDataToStudent(data);
+    navigate(`/main/${data}`);
   };
 
   // Transient deep-link validation failure (network/5xx). Unlike an invalid
