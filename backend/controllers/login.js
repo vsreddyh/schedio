@@ -26,9 +26,13 @@ require('dotenv').config();
 app.use(bodyParser.json());
 
 // Escape user input before embedding it in a RegExp (prevents 500s on
-// characters like `(` and ReDoS on unindexed scans).
+// characters like `(` and ReDoS on unindexed scans). Covers every regex
+// metacharacter — notably `$` and `\`, which previously slipped through and
+// broke anchored patterns (mid-pattern `$` anchors, `\b` becomes a
+// word-boundary instead of a literal backslash). Shared by the autocomplete
+// suggesters and the email lookup below, which had the same latent bug.
 const escapeRegExp = (s) =>
-    String(s ?? '').replace(/[!@%^*()_\-=\[\]{}|;':",.<>\/?~`+&#+]/g, '\\$&');
+    String(s ?? '').replace(/[!@%^*()_\-=\[\]{}|;':",.<>\/?~`+&#+\\$]/g, '\\$&');
 
 // Email identity is case-insensitive (#180: users get bitten by caps from
 // autofill, and mailbox providers treat addresses case-insensitively in
@@ -531,7 +535,10 @@ const mailpass = async (req, res) => {
     } catch (err) {
         return res.status(err.status || 401).json({ message: 'Invalid token' });
     }
-    const fromdb = await college.findOne({ email_address: mail });
+    const fromdb = (await findByEmailCaseInsensitive(college, mail))[0] || null;
+    if (!fromdb) {
+        return res.status(404).json({ error: 'College not found' });
+    }
     if (password !== cpassword) {
         res.json({ message: 'Passwords are not same' });
     } else {
@@ -539,8 +546,11 @@ const mailpass = async (req, res) => {
             req.session.loggedInemail = mail;
             req.session.typeofuser = 1;
             req.session.status = 1;
+            // Target the exact resolved document: the token carries the
+            // stored email form, which may differ in caps from any
+            // normalized input (#180).
             const result = await college.updateOne(
-                { email_address: mail },
+                { _id: fromdb._id },
                 { $set: { password: hash } }
             );
             res.send({ message: 'ok', email: mail });
@@ -557,7 +567,7 @@ const newuser = async (req, res) => {
         return res.status(err.status || 401).json({ message: 'Invalid token' });
     }
     const { username, password, cpassword } = req.body;
-    const mails = await Student.find({ email_address: mail });
+    const mails = await findByEmailCaseInsensitive(Student, mail);
     const Students = await Student.find({ student_name: username });
     const recruiters = await recruiter.find({ hr_name: username });
     if (mails.length !== 0) {
@@ -589,7 +599,7 @@ const newhr = async (req, res) => {
         return res.status(err.status || 401).json({ message: 'Invalid token' });
     }
     const { username, password, cpassword } = req.body;
-    const mails = await recruiter.find({ email_address: mail });
+    const mails = await findByEmailCaseInsensitive(recruiter, mail);
     const Students = await Student.find({ student_name: username });
     const recruiters = await recruiter.find({ hr_name: username });
     if (mails.length !== 0) {
@@ -615,6 +625,9 @@ const newhr = async (req, res) => {
 //send mail for forgot password
 const fpassword = async (req, res) => {
     const username = normalizeEmail(req.body && req.body.username);
+    if (!username) {
+        return res.status(400).json({ error: 'Email required' });
+    }
     async function checkStudent(mail) {
         // Existence check only: returns an explicit boolean (never the
         // password hash — it is select:false by default and unused here).
