@@ -510,7 +510,7 @@ function HRMAIN({ checkSession }) {
           className="rounded-full bg-muted/60 pl-9"
         />
       </div>
-      <Button variant="secondary" size="sm" onClick={submitSearch} aria-busy={searching} aria-label="Search" title="Search" className="shrink-0 rounded-full">
+      <Button variant="secondary" size="sm" onClick={submitSearch} aria-busy={searching} aria-label={searching ? "Searching…" : "Search"} title={searching ? "Searching…" : "Search"} className="shrink-0 rounded-full">
         {searching ? <Spinner className="h-4 w-4" /> : <Search className="h-4 w-4" />}
         <span className="hidden sm:inline">{searching ? "Searching…" : "Search"}</span>
       </Button>
