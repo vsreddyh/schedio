@@ -535,7 +535,7 @@ export default function HomeComponents({ checkSession }) {
               </Select>
             </div>
           </div>
-          <div className="flex gap-1.5 overflow-x-auto pb-1">
+          <div className="flex gap-1.5 scroll-x-fade pb-1">
             {DOMAIN_PILLS.map((name) => (
               <Badge
                 key={name}
@@ -554,7 +554,7 @@ export default function HomeComponents({ checkSession }) {
         clears the two-row mobile header (nav row) below lg. */}
       <div className="sticky top-32 z-30 mb-6 lg:top-16">
         <Tabs value={active} onValueChange={handleNavKey} className="w-full">
-          <TabsList className="flex w-full gap-1 overflow-x-auto rounded-full border border-border bg-card p-1 shadow-sm">
+          <TabsList className="flex w-full gap-1 scroll-x-fade rounded-full border border-border bg-card p-1 shadow-sm">
             {NAV.map((item) => (
               <TabsTrigger
                 key={item.key}
