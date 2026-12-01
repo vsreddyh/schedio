@@ -38,7 +38,7 @@ export function AppTopbar({ user, onLogout, nav = [], active, search, actions, o
       <div className="mx-auto flex h-16 max-w-7xl items-center gap-3 px-4 sm:px-6">
         <Brand />
         {search && (
-          <div className="ml-2 hidden min-w-0 max-w-2xl flex-1 items-center md:flex">{search}</div>
+          <div className="ml-2 hidden min-w-0 max-w-2xl flex-1 items-center lg:flex">{search}</div>
         )}
         {nav.length > 0 && (
           <nav className="ml-2 hidden items-center gap-1 lg:flex" aria-label="Primary">
@@ -120,7 +120,7 @@ export function AppTopbar({ user, onLogout, nav = [], active, search, actions, o
         </div>
       </div>
       {search && (
-        <div className="border-t border-border/60 px-4 py-2 md:hidden">{search}</div>
+        <div className="border-t border-border/60 px-4 py-2 lg:hidden">{search}</div>
       )}
       {nav.length > 0 && (
         <div className="border-t border-border/60 px-2 py-1.5 sm:px-4 sm:py-2 lg:hidden">
