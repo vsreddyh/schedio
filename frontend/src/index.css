@@ -132,6 +132,22 @@
   -webkit-backdrop-filter: blur(14px);
 }
 
+/* Horizontally scrollable chip/tab rows: the OS scrollbar is invisible on
+   touch devices, so a clipped label reads as broken instead of scrollable
+   (#187). Hide the scrollbar track and fade the trailing edge as the scroll
+   affordance instead. */
+@utility scroll-x-fade {
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-mask-image: linear-gradient(to right, black 0, black calc(100% - 2rem), transparent 100%);
+  mask-image: linear-gradient(to right, black 0, black calc(100% - 2rem), transparent 100%);
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 /* refined scrollbars */
 *::-webkit-scrollbar {
   width: 10px;
