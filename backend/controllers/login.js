@@ -539,6 +539,7 @@ const mailpass = async (req, res) => {
     if (!fromdb) {
         return res.status(404).json({ error: 'College not found' });
     }
+    const { password, cpassword } = req.body;
     if (password !== cpassword) {
         res.json({ message: 'Passwords are not same' });
     } else {
