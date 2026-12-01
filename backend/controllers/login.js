@@ -51,6 +51,14 @@ const SIGNIN_ACCOUNT_LIMIT_MAX = 10;
 const SIGNIN_ACCOUNT_LIMIT_WINDOW_MS = 60 * 1000;
 const SIGNIN_IP_LIMIT_MAX = 60;
 const SIGNIN_IP_LIMIT_WINDOW_MS = 60 * 1000;
+// Public landing-stats endpoint (/en/count) is fetched on every logged-out
+// landing view: throttle it per IP with a generous budget so scrapers cannot
+// turn three collection scans into a DB DoS (CodeQL js/missing-rate-limiting).
+const countLimiter = createRateLimiter({
+    getDb: () => (mongoose.connection && mongoose.connection.db) || null,
+});
+const COUNT_IP_LIMIT_MAX = 120;
+const COUNT_IP_LIMIT_WINDOW_MS = 60 * 1000;
 // Precomputed bcrypt hash (current cost, like real password hashes) used only
 // to equalize timing for unknown emails: without a dummy compare, unknown
 // users fail fast and registered emails stay enumerable by response time.
@@ -900,6 +908,11 @@ const deletesession = async (req, res) => {
 
 const getcount = async (req, res) => {
     try {
+        // Throttle before any database access (see limiter setup above).
+        const clientIp = req.ip || (req.connection && req.connection.remoteAddress) || 'unknown';
+        if (!(await countLimiter.enforceRateLimit(res, `count-ip:${clientIp}`, COUNT_IP_LIMIT_MAX, COUNT_IP_LIMIT_WINDOW_MS))) {
+            return;
+        }
         // `college` doubles as a pre-seeded directory of institutions/companies
         // for signup autocomplete — most documents have no password yet and are
         // NOT registered. Count only documents that completed registration
