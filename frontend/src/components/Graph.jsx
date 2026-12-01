@@ -39,21 +39,35 @@ const Graph = ({ handleclick, receivedData, selectedYear, handleYearChange }) =>
   useEffect(() => {
     getproj();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [receivedData]);
+  }, [receivedData, selectedYear]);
+
+  // Guards out-of-order year/sort responses: only the latest request may
+  // write list state, so a slow earlier response can neither resurrect stale
+  // cards nor clear a newer error state.
+  const listReqRef = useRef(0);
 
   const getproj = async () => {
+    const reqId = ++listReqRef.current;
+    const isLatest = () => listReqRef.current === reqId;
     try {
       setLoading(true);
+      // Year comes from the constrained dropdown (default "2024"); fall back
+      // defensively so a missing value can never query ?term=undefined.
+      const term = /^\d{4}$/.test(String(selectedYear)) ? selectedYear : "2024";
       const response = await axios.post(
-        `${BACKEND_URL}/en/collegeprojectsdisplay`,
+        `${BACKEND_URL}/en/collegeprojectsdisplay?term=${encodeURIComponent(term)}`,
         { receivedData }
       );
+      if (!isLatest()) return;
       setsuggestions(response.data.list);
       setCollege(response.data.college);
     } catch (error) {
       console.error("Error fetching projects:", error);
+      // Never leave a stale year's cards under the new year's count/headings.
+      if (!isLatest()) return;
+      setsuggestions([]);
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
   };
 
