@@ -11,6 +11,7 @@ import {
   Plus,
   Search,
   AlertTriangle,
+  RotateCcw,
 } from "lucide-react";
 import { useParams, useNavigate } from "react-router-dom";
 import { AppShell } from "./app-shell";
@@ -23,6 +24,7 @@ import { Card } from "./ui/card";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import { Input } from "./ui/input";
+import { Skeleton } from "./ui/skeleton";
 import { BACKEND_URL } from "../lib/backend";
 import { Spinner } from "./ui/spinner";
 
@@ -114,7 +116,15 @@ const CollegeMain = ({ checkSession }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const toggleDashboard1 = () => setIsProfileVisible((prev) => !prev);
+  // Profile panel toggle: fetch only when opening (closing must not issue a
+  // request) and serialize overlapping opens so a superseded response can
+  // neither clear loading early nor leave a stale error behind cached data.
+  const profileReqRef = useRef(0);
+  const toggleDashboard1 = () => {
+    const opening = !isProfileVisible;
+    setIsProfileVisible(opening);
+    if (opening) handlecollegedetail();
+  };
 
   const handlesearch = async (inputData) => {
     try {
@@ -250,13 +260,27 @@ const CollegeMain = ({ checkSession }) => {
   // 10s session poller navigates away on true expiry; until then the
   // skeleton persists rather than lying about signed-out state.
   const [profileLoaded, setProfileLoaded] = useState(false);
+  // Profile panel fetch state: without feedback a slow/failed fetch makes
+  // "View profile" look dead (#183). profileLoaded keeps its existing
+  // meaning (header slot only leaves skeleton on success).
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState(false);
   const handlecollegedetail = async () => {
+    const reqId = ++profileReqRef.current;
+    const isLatest = () => profileReqRef.current === reqId;
+    setProfileLoading(true);
+    setProfileError(false);
     try {
       const response = await axios.get(`${BACKEND_URL}/en/getcollegedetails`);
+      if (!isLatest()) return; // superseded by a newer open; ignore
       setCollegedetail(response.data);
       setProfileLoaded(true);
     } catch (error) {
       console.error("error occurred:", error);
+      if (!isLatest()) return;
+      setProfileError(true);
+    } finally {
+      if (isLatest()) setProfileLoading(false);
     }
   };
 
@@ -336,7 +360,23 @@ const CollegeMain = ({ checkSession }) => {
     };
   }, [selectedYear]);
 
-  const openUpload = () => window.open(`/ProjectUploadForm`, "_blank");
+  // Upload opens the form in a new tab (keeps dashboard context), with a
+  // same-tab fallback: headless/strict popup blockers silently swallow
+  // window.open (no navigation, no error — #183), in which case navigating
+  // in place keeps the core college workflow reachable. Blockers vary in
+  // how they fail — null return, throwing, or a stillborn Window that is
+  // already closed — so all three shapes fall back.
+  const openUpload = () => {
+    let popup = null;
+    try {
+      popup = window.open(`/ProjectUploadForm`, "_blank", "noopener");
+    } catch {
+      popup = null;
+    }
+    if (!popup || popup.closed || typeof popup.closed === "undefined") {
+      navigate("/ProjectUploadForm");
+    }
+  };
 
   const activeKey = "dashboard";
   const nav = [
@@ -402,10 +442,7 @@ const CollegeMain = ({ checkSession }) => {
         actions={headerActions}
         userLoading={!profileLoaded}
         onNavigate={handleNavKey}
-        onProfile={() => {
-          toggleDashboard1();
-          handlecollegedetail();
-        }}
+        onProfile={toggleDashboard1}
         wide
       >
         {linkError && projid && (
@@ -424,23 +461,48 @@ const CollegeMain = ({ checkSession }) => {
             </div>
           </div>
         )}
-        {isProfileVisible && collegedetail?.college_name && (
+        {isProfileVisible &&
+          (collegedetail?.college_name || profileLoading || profileError) && (
           <div className="mb-4 flex flex-col gap-3 rounded-xl border bg-card px-4 py-3 text-card-foreground shadow-sm sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-3">
-              <span className="bg-brand-gradient grid h-10 w-10 place-items-center rounded-xl text-white shadow-lg shadow-indigo-600/25">
-                <GraduationCap className="h-5 w-5" />
-              </span>
-              <div>
-                <p className="font-display font-semibold">{collegedetail.college_name}</p>
-                <p className="text-sm text-muted-foreground">{collegedetail.email_address}</p>
+            {collegedetail?.college_name ? (
+              <>
+                <div className="flex items-center gap-3">
+                  <span className="bg-brand-gradient grid h-10 w-10 place-items-center rounded-xl text-white shadow-lg shadow-indigo-600/25">
+                    <GraduationCap className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <p className="font-display font-semibold">{collegedetail.college_name}</p>
+                    <p className="text-sm text-muted-foreground">{collegedetail.email_address}</p>
+                  </div>
+                </div>
+                <button
+                  onClick={deletesession}
+                  className="inline-flex items-center gap-1.5 self-start text-sm font-medium text-destructive hover:underline sm:self-auto"
+                >
+                  <LogOut className="h-4 w-4" /> Log out
+                </button>
+              </>
+            ) : profileLoading ? (
+              <div className="flex w-full items-center gap-3" role="status">
+                <Skeleton className="h-10 w-10 shrink-0 rounded-xl" aria-hidden="true" />
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <Skeleton className="h-4 w-40" aria-hidden="true" />
+                  <Skeleton className="h-3.5 w-56" aria-hidden="true" />
+                </div>
+                <span className="sr-only">Loading profile…</span>
               </div>
-            </div>
-            <button
-              onClick={deletesession}
-              className="inline-flex items-center gap-1.5 self-start text-sm font-medium text-destructive hover:underline sm:self-auto"
-            >
-              <LogOut className="h-4 w-4" /> Log out
-            </button>
+            ) : profileError ? (
+              <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center">
+                <p className="flex min-w-0 flex-1 items-center gap-2 text-sm">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
+                  <span className="truncate">Couldn&apos;t load the college profile. Check your connection.</span>
+                </p>
+                <Button size="sm" variant="outline" onClick={handlecollegedetail} className="shrink-0 rounded-full">
+                  <RotateCcw className="h-4 w-4" />
+                  Try again
+                </Button>
+              </div>
+            ) : null}
           </div>
         )}
         {display === 0 && (
@@ -486,10 +548,7 @@ const CollegeMain = ({ checkSession }) => {
                   </Button>
                   <Button
                     variant="outline"
-                    onClick={() => {
-                      toggleDashboard1();
-                      handlecollegedetail();
-                    }}
+                    onClick={toggleDashboard1}
                     className="rounded-full border-white/30 bg-white/10 text-white hover:bg-white/20 hover:text-white"
                   >
                     View profile
