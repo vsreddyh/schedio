@@ -81,7 +81,8 @@ export function SafeImage({
 // <video> with the same hang watchdog: without it a stalled stream leaves a
 // black box (video has no useful error event for stalls). Failure hides the
 // player and shows the Plogo placeholder, mirroring the existing onError
-// behavior in the detail views.
+// behavior in the detail views. The fallback shares the video's className so
+// reserved space (e.g. aspect-video) survives the swap.
 export function SafeVideo({ src, timeoutMs = 10000, className = "h-full w-full" }) {
   const {
     showCover: showVideo,
@@ -93,7 +94,7 @@ export function SafeVideo({ src, timeoutMs = 10000, className = "h-full w-full" 
       <img
         src="/Plogo.png"
         alt="Project video unavailable"
-        className="h-full w-full object-contain"
+        className={`${className} object-contain`}
       />
     );
   }

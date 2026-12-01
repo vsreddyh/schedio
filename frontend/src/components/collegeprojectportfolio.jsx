@@ -192,6 +192,7 @@ export default function StudentProjectProfile({ dis, studata, handlestuclick }) 
                   {projdata.Video ? (
                     <SafeVideo
                       src={`${BACKEND_URL}/en/image/${projdata.Video}`}
+                      className="aspect-video w-full"
                     />
                   ) : (
                     <img src="/Plogo.png" alt="No video attached" className="aspect-video w-full object-contain" />
