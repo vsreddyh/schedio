@@ -1,8 +1,21 @@
 const router = require('express').Router();
+const rateLimit = require('express-rate-limit');
 
 const {signin, signup, hrsignup, fpassword, validate_token, checkSessionEndpoint , newuser, newhr, newp, signup_college, mailpass,departments,get_departments,collegeDetails,getCollegeDetails,getCompanyDetails,companyDetails,getsignupCollege,homepage,getSkill,getteam,deletesession,getcount} = require('./controllers/login.js')
 const {getdata,projectlist,image,getstudata,commentimage,getprojectdata,fetchprojdata,addbookmark,removebookmark,checkbookmark,validateurl, getSearchProjects, getDomainProjects,getstudentdetails,getstudentproject,addcomment,deletecomment,getskillproject,addlike,removelike,checklike, getskillList,getlikedprojects, getmostlikedprj,getrecentprj,collegeprojdisplay,getcollegeprojects,getcollegedomainprojects,gethrdetails,getCollDetails,getSearchProjectscollege,getNoofprojects,hrmainsearch,getbookmarks} = require('./controllers/mainpage.js')
 const {details,getFile,explainCode,checkPlagarism,checkPlagiarism,getPhoto,uploadProfilePhoto,updateDescription} = require('./controllers/upload.js');
+// Public landing-stats endpoint (/en/count) runs three collection scans per
+// hit and is fetched on every logged-out landing view: throttle per IP so
+// scrapers cannot turn it into a DB DoS (CodeQL js/missing-rate-limiting).
+// Per-process memory store: best-effort abuse throttle for a cheap public
+// read, not a security boundary (the enforced Mongo-backed variant lives in
+// rateLimit.js and guards signin in controllers/login.js).
+const countLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+});
 /** HTTP Reqeust */
 router.post('/signin', signin);
 router.post('/fexp', getFile);
@@ -63,7 +76,7 @@ router.get("/gethrdetails",gethrdetails);
 router.get("/getcollegedetails",getCollDetails);
 router.get("/getsearchbycollege",getSearchProjectscollege);
 router.post("/explainCode",explainCode);
-router.get("/count",getcount)
+router.get("/count", countLimiter, getcount)
 router.post("/checkPlagiarism",checkPlagiarism); // canonical spelling (checkPlagarism kept as function alias)
 router.post("/getPhoto",getPhoto)
 router.get("/getnoofprj",getNoofprojects);
