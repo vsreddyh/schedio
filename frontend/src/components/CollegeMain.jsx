@@ -425,9 +425,8 @@ const CollegeMain = ({ checkSession }) => {
   );
 
   const headerActions = (
-    <Button size="sm" onClick={openUpload} aria-label="Add project" title="Add project" className="rounded-full shadow-lg shadow-indigo-600/25">
-      <Plus className="h-4 w-4" aria-hidden="true" />
-      <span className="sm:hidden">Add</span>
+    <Button size="sm" onClick={openUpload} className="rounded-full shadow-lg shadow-indigo-600/25">
+      <Plus className="h-4 w-4" />
       <span className="hidden sm:inline">Add Project</span>
     </Button>
   );
