@@ -80,9 +80,10 @@ function HRMAIN({ checkSession }) {
   }, []);
 
   const handleDomainClick = async (data) => {
+    setSearchError(null);
     try {
       const result = await runGuardedSearch((signal) =>
-        axios.get(`${BACKEND_URL}/en/getdomainbyclick?term=${encodeURIComponent(data)}`, { signal })
+        axios.get(`${BACKEND_URL}/en/getdomainbyclick?term=${encodeURIComponent(data)}`, { signal, timeout: HR_SEARCH_TIMEOUT_MS })
       );
       if (result === null) {
         return;
@@ -92,12 +93,48 @@ function HRMAIN({ checkSession }) {
       setstack((prev) => [...prev, [6, data]]);
     } catch (error) {
       console.error("Error fetching data:", error);
+      setSearchError({
+        message: isSearchTimeout(error)
+          ? "Domain search timed out. The server is taking too long — try again."
+          : "Domain search failed. Check your connection and try again.",
+        retry: () => handleDomainClick(data),
+      });
     }
   };
 
   // In-flight search request: starting a new search aborts the previous one
   // so a slower earlier response can never overwrite the current query's
   // results (out-of-order resolution). `searching` drives the header spinner.
+  // axios has no default timeout, so every search round-trip carries an
+  // explicit bound: a wedged backend would otherwise leave the Searching…
+  // spinner stuck forever (#185).
+  const HR_SEARCH_TIMEOUT_MS = 20000;
+  const isSearchTimeout = (error) =>
+    !!error &&
+    (error.code === "ECONNABORTED" ||
+      /timeout of \d+ms exceeded/i.test(error.message || ""));
+  // Last search failure to surface: the results views only know how to render
+  // lists/empty states, so without this a failed request leaves the previous
+  // view (or skeletons) with no explanation and no retry.
+  // Shape { message, retry }: retry replays the specific failed action, so
+  // "Try again" always matches the banner text (a catalog failure must not
+  // re-run an old search query, and vice versa).
+  const [searchError, setSearchError] = useState(null);
+  // Last submitted search, so "Try again" re-runs the failed query/type
+  // instead of whatever the controls happen to hold now (the user may have
+  // switched the search type after the failure).
+  const lastSearchRef = useRef(null);
+  const retrySearch = () => {
+    const last = lastSearchRef.current;
+    if (!last || !String(last.query || "").trim()) {
+      setSearchError(null);
+      return;
+    }
+    setQuery(last.query);
+    setSearchType(last.kind === "student" ? "Student Search" : "Project Search");
+    if (last.kind === "student") handlestusearch(last.query);
+    else handlesearch(last.query);
+  };
   const searchAbortRef = useRef(null);
   const [searching, setSearching] = useState(false);
   const runGuardedSearch = async (request) => {
@@ -134,11 +171,14 @@ function HRMAIN({ checkSession }) {
   // Cancels any in-flight guarded request and retires its generation: a
   // response that already resolved (so abort() cannot stop it) still fails
   // the ref-identity check in runGuardedSearch and is ignored instead of
-  // overwriting the view we are navigating to.
+  // overwriting the view we are navigating to. Also drops any search error
+  // banner: it belongs to the view being left, and "Try again" must never
+  // re-run a stale query over unrelated content.
   const cancelSearch = () => {
     searchAbortRef.current?.abort();
     searchAbortRef.current = null;
     setSearching(false);
+    setSearchError(null);
   };
 
   // Every view transition goes through here so a stale in-flight request can
@@ -150,10 +190,12 @@ function HRMAIN({ checkSession }) {
   };
 
   const handlestusearch = async (data) => {
+    setSearchError(null);
+    lastSearchRef.current = { kind: "student", query: data };
     try {
       const queryString = `?type=${encodeURIComponent("Student Search")}&search=${encodeURIComponent(data)}`;
       const result = await runGuardedSearch((signal) =>
-        axios.get(`${BACKEND_URL}/en/hrmainsearch${queryString}`, { signal })
+        axios.get(`${BACKEND_URL}/en/hrmainsearch${queryString}`, { signal, timeout: HR_SEARCH_TIMEOUT_MS })
       );
       if (result === null) {
         return;
@@ -165,6 +207,12 @@ function HRMAIN({ checkSession }) {
       setStudents(result);
     } catch (error) {
       console.error("Error fetching data:", error);
+      setSearchError({
+        message: isSearchTimeout(error)
+          ? "Student search timed out. The server is taking too long — try again."
+          : "Student search failed. Check your connection and try again.",
+        retry: retrySearch,
+      });
     }
   };
 
@@ -182,10 +230,11 @@ function HRMAIN({ checkSession }) {
   // Kept separate from fetchData so header navigation never hits the
   // deep-link branch below (which would re-open the detail view).
   const fetchCatalog = async () => {
+    setSearchError(null);
     try {
       const queryParams = new URLSearchParams({ ...receivedData, page: currentPage });
       const data = await runGuardedSearch((signal) =>
-        axios.get(`${BACKEND_URL}/en/projects?${queryParams}`, { signal })
+        axios.get(`${BACKEND_URL}/en/projects?${queryParams}`, { signal, timeout: HR_SEARCH_TIMEOUT_MS })
       );
       if (data === null) {
         return;
@@ -196,6 +245,12 @@ function HRMAIN({ checkSession }) {
       setstack((prev) => [...prev, [2, queryParams]]);
     } catch (error) {
       console.error("Error fetching data:", error);
+      setSearchError({
+        message: isSearchTimeout(error)
+          ? "Explore catalog timed out. The server is taking too long — try again."
+          : "Explore catalog failed to load. Check your connection and try again.",
+        retry: () => fetchCatalog(),
+      });
     }
   };
 
@@ -244,9 +299,11 @@ function HRMAIN({ checkSession }) {
   };
 
   const handlesearch = async (inputData) => {
+    setSearchError(null);
+    lastSearchRef.current = { kind: "project", query: inputData };
     try {
       const result = await runGuardedSearch((signal) =>
-        axios.get(`${BACKEND_URL}/en/getsearchbyclick?term=${encodeURIComponent(inputData)}`, { signal })
+        axios.get(`${BACKEND_URL}/en/getsearchbyclick?term=${encodeURIComponent(inputData)}`, { signal, timeout: HR_SEARCH_TIMEOUT_MS })
       );
       if (result === null) {
         return;
@@ -256,6 +313,12 @@ function HRMAIN({ checkSession }) {
       setProjects(result);
     } catch (error) {
       console.error("Error fetching suggestions:", error);
+      setSearchError({
+        message: isSearchTimeout(error)
+          ? "Project search timed out. The server is taking too long — try again."
+          : "Project search failed. Check your connection and try again.",
+        retry: retrySearch,
+      });
     }
   };
 
@@ -274,9 +337,10 @@ function HRMAIN({ checkSession }) {
   };
 
   const ShowBookmarks = async () => {
+    setSearchError(null);
     try {
       const data = await runGuardedSearch((signal) =>
-        axios.get(`${BACKEND_URL}/en/getbookmarks`, { signal })
+        axios.get(`${BACKEND_URL}/en/getbookmarks`, { signal, timeout: HR_SEARCH_TIMEOUT_MS })
       );
       if (data === null) {
         return;
@@ -286,6 +350,12 @@ function HRMAIN({ checkSession }) {
       setStudents(data);
     } catch (error) {
       console.error("Error fetching bookmarks:", error);
+      setSearchError({
+        message: isSearchTimeout(error)
+          ? "Bookmarks timed out. The server is taking too long — try again."
+          : "Bookmarks failed to load. Check your connection and try again.",
+        retry: () => ShowBookmarks(),
+      });
     }
   };
 
@@ -418,7 +488,7 @@ function HRMAIN({ checkSession }) {
 
   const headerSearch = (
     <div className="flex w-full min-w-0 items-center gap-2">
-      <Select value={searchType} onValueChange={setSearchType}>
+      <Select value={searchType} onValueChange={(value) => { setSearchType(value); if (searchError) setSearchError(null); }}>
         <SelectTrigger className="flex w-[110px] shrink-0 rounded-full bg-muted/60 sm:w-[150px]">
           <SelectValue placeholder="Search type" />
         </SelectTrigger>
@@ -433,7 +503,7 @@ function HRMAIN({ checkSession }) {
           type="search"
           placeholder="Search for projects or students"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => { setQuery(event.target.value); if (searchError) setSearchError(null); }}
           onKeyDown={(event) => {
             if (event.key === "Enter") submitSearch();
           }}
@@ -546,7 +616,7 @@ function HRMAIN({ checkSession }) {
           <div className="mb-4 flex flex-col gap-3 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm sm:flex-row sm:items-center" role="alert">
             <p className="flex min-w-0 flex-1 items-center gap-2">
               <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
-              <span className="truncate">Couldn&apos;t open this link. Check your connection and try again.</span>
+              <span>Couldn&apos;t open this link. Check your connection and try again.</span>
             </p>
             <div className="flex shrink-0 gap-2">
               <Button size="sm" onClick={() => { setLinkError(false); fetchData(); }} className="rounded-full">
@@ -597,7 +667,7 @@ function HRMAIN({ checkSession }) {
                   Search verified student projects and profiles across colleges.
                 </p>
                 <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                  <Select value={searchType} onValueChange={setSearchType}>
+                  <Select value={searchType} onValueChange={(value) => { setSearchType(value); if (searchError) setSearchError(null); }}>
                     <SelectTrigger className="border-white/25 bg-white/15 text-white hover:bg-white/20 sm:w-[190px] [&>span]:text-white [&_svg]:text-white/70">
                       <SelectValue placeholder="Search type" />
                     </SelectTrigger>
@@ -611,7 +681,7 @@ function HRMAIN({ checkSession }) {
                     <Input
                       placeholder={searchType === "Project Search" ? "Search for projects, skills, domains..." : "Search for students, colleges, skills..."}
                       value={query}
-                      onChange={(e) => setQuery(e.target.value)}
+                      onChange={(e) => { setQuery(e.target.value); if (searchError) setSearchError(null); }}
                       onKeyDown={(e) => { if (e.key === "Enter") submitSearch(); }}
                       className="border-white/25 bg-white/15 pl-9 text-white placeholder:text-indigo-100/70 focus-visible:ring-white/50"
                     />
@@ -637,6 +707,23 @@ function HRMAIN({ checkSession }) {
               </div>
             </CardContent>
           </Card>
+        )}
+
+        {searchError && inSearchView && (
+          <div className="mb-4 flex flex-col gap-3 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm sm:flex-row sm:items-center" role="alert">
+            <p className="flex min-w-0 flex-1 items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
+              <span>{searchError.message}</span>
+            </p>
+            <div className="flex shrink-0 gap-2">
+              <Button size="sm" onClick={() => searchError.retry && searchError.retry()} className="rounded-full">
+                Try again
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setSearchError(null)} className="rounded-full">
+                Dismiss
+              </Button>
+            </div>
+          </div>
         )}
 
         {inSearchView && (
