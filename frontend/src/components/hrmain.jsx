@@ -98,6 +98,18 @@ function HRMAIN({ checkSession }) {
   // In-flight search request: starting a new search aborts the previous one
   // so a slower earlier response can never overwrite the current query's
   // results (out-of-order resolution). `searching` drives the header spinner.
+  // axios has no default timeout, so every search round-trip carries an
+  // explicit bound: a wedged backend would otherwise leave the Searching…
+  // spinner stuck forever (#185).
+  const HR_SEARCH_TIMEOUT_MS = 20000;
+  const isSearchTimeout = (error) =>
+    !!error &&
+    (error.code === "ECONNABORTED" ||
+      /timeout of \d+ms exceeded/i.test(error.message || ""));
+  // Last search failure to surface: the results views only know how to render
+  // lists/empty states, so without this a failed search leaves the previous
+  // view (or skeletons) with no explanation and no retry.
+  const [searchError, setSearchError] = useState(null);
   const searchAbortRef = useRef(null);
   const [searching, setSearching] = useState(false);
   const runGuardedSearch = async (request) => {
@@ -150,10 +162,11 @@ function HRMAIN({ checkSession }) {
   };
 
   const handlestusearch = async (data) => {
+    setSearchError(null);
     try {
       const queryString = `?type=${encodeURIComponent("Student Search")}&search=${encodeURIComponent(data)}`;
       const result = await runGuardedSearch((signal) =>
-        axios.get(`${BACKEND_URL}/en/hrmainsearch${queryString}`, { signal })
+        axios.get(`${BACKEND_URL}/en/hrmainsearch${queryString}`, { signal, timeout: HR_SEARCH_TIMEOUT_MS })
       );
       if (result === null) {
         return;
@@ -165,6 +178,11 @@ function HRMAIN({ checkSession }) {
       setStudents(result);
     } catch (error) {
       console.error("Error fetching data:", error);
+      setSearchError(
+        isSearchTimeout(error)
+          ? "Student search timed out. The server is taking too long — try again."
+          : "Student search failed. Check your connection and try again."
+      );
     }
   };
 
@@ -244,9 +262,10 @@ function HRMAIN({ checkSession }) {
   };
 
   const handlesearch = async (inputData) => {
+    setSearchError(null);
     try {
       const result = await runGuardedSearch((signal) =>
-        axios.get(`${BACKEND_URL}/en/getsearchbyclick?term=${encodeURIComponent(inputData)}`, { signal })
+        axios.get(`${BACKEND_URL}/en/getsearchbyclick?term=${encodeURIComponent(inputData)}`, { signal, timeout: HR_SEARCH_TIMEOUT_MS })
       );
       if (result === null) {
         return;
@@ -256,6 +275,11 @@ function HRMAIN({ checkSession }) {
       setProjects(result);
     } catch (error) {
       console.error("Error fetching suggestions:", error);
+      setSearchError(
+        isSearchTimeout(error)
+          ? "Project search timed out. The server is taking too long — try again."
+          : "Project search failed. Check your connection and try again."
+      );
     }
   };
 
@@ -611,7 +635,7 @@ function HRMAIN({ checkSession }) {
                     <Input
                       placeholder={searchType === "Project Search" ? "Search for projects, skills, domains..." : "Search for students, colleges, skills..."}
                       value={query}
-                      onChange={(e) => setQuery(e.target.value)}
+                      onChange={(e) => { setQuery(e.target.value); if (searchError) setSearchError(null); }}
                       onKeyDown={(e) => { if (e.key === "Enter") submitSearch(); }}
                       className="border-white/25 bg-white/15 pl-9 text-white placeholder:text-indigo-100/70 focus-visible:ring-white/50"
                     />
@@ -637,6 +661,23 @@ function HRMAIN({ checkSession }) {
               </div>
             </CardContent>
           </Card>
+        )}
+
+        {searchError && (
+          <div className="mb-4 flex flex-col gap-3 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm sm:flex-row sm:items-center" role="alert">
+            <p className="flex min-w-0 flex-1 items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
+              <span className="truncate">{searchError}</span>
+            </p>
+            <div className="flex shrink-0 gap-2">
+              <Button size="sm" onClick={() => submitSearch()} className="rounded-full">
+                Try again
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setSearchError(null)} className="rounded-full">
+                Dismiss
+              </Button>
+            </div>
+          </div>
         )}
 
         {inSearchView && (
