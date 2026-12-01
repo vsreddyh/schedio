@@ -47,8 +47,11 @@ export function useCoverStatus(cover, timeoutMs = 10000) {
 // <img> with a hang watchdog and error fallback. A stalled GridFS stream
 // never fires onError, so without this galleries keep broken/blank tiles
 // (#182). Failed or missing sources render fallbackSrc (default /Plogo.png,
-// matching the existing gallery behavior); the fallback itself carries no
-// error handler, so a missing placeholder cannot loop.
+// matching the existing gallery behavior); pass fallbackSrc={null} to render
+// nothing instead, revealing whatever sits underneath (e.g. initials) —
+// identical to the old hide-on-error pattern, plus stall coverage. The
+// fallback itself carries no error handler, so a missing placeholder cannot
+// loop.
 export function SafeImage({
   src,
   alt = "",
@@ -61,6 +64,7 @@ export function SafeImage({
     timeoutMs
   );
   if (!showCover) {
+    if (fallbackSrc == null) return null;
     return <img src={fallbackSrc} alt={alt} {...imgProps} />;
   }
   return (

@@ -20,6 +20,7 @@ import { Separator } from "./ui/separator";
 import { EmptyState } from "./ui/empty-state";
 import { Skeleton } from "./ui/skeleton";
 import { BACKEND_URL } from "../lib/backend";
+import { SafeImage } from "./ui/cover-status";
 
 export default function StudentData({
   dis,
@@ -399,12 +400,10 @@ export default function StudentData({
                 onClick={() => openproject && openproject(project._id)}
               >
                 <div className="bg-brand-gradient relative aspect-video w-full overflow-hidden">
-                  <img
+                  <SafeImage
                     src={`${BACKEND_URL}/en/image/${project.photo}`}
-                    onError={(e) => {
-                      e.currentTarget.style.display = "none";
-                    }}
                     alt=""
+                    fallbackSrc={null}
                     loading="lazy"
                     className="absolute inset-0 h-full w-full object-cover"
                   />

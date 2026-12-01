@@ -5,7 +5,8 @@ import { ThemeToggle } from "./theme-toggle";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "./ui/card";
-import { Avatar, AvatarFallback, AvatarImage } from "./ui/avatar";
+import { Avatar, AvatarFallback } from "./ui/avatar";
+import { SafeImage } from "./ui/cover-status";
 import { BACKEND_URL } from "../lib/backend";
 
 const team = ["Nithin", "Vishnu", "Hrishita", "Naga Sai", "Florence", "Sanjeeva"];
@@ -86,10 +87,10 @@ const AboutUs = ({ embedded = false }) => {
                             {team.map((name) => (
                                 <div key={name} className="flex flex-col items-center gap-2 text-center">
                                     <Avatar className="h-16 w-16 ring-2 ring-primary/15">
-                                        <AvatarImage
+                                        <SafeImage
                                             src={`${BACKEND_URL}/en/image/65e55060fbd8d3ee2b6f1045`}
                                             alt={`Team Member: ${name}`}
-                                            onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = '/Plogo.png'; }}
+                                            className="h-full w-full object-cover"
                                         />
                                         <AvatarFallback className="bg-brand-gradient font-semibold text-white">{name.slice(0, 2).toUpperCase()}</AvatarFallback>
                                     </Avatar>
