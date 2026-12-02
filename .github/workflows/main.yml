@@ -31,6 +31,19 @@ jobs:
           VITE_BACKEND_URL: ${{ secrets.VITE_BACKEND_URL }}
         run: npm run build
 
+      - name: Verify build consistency
+        run: |
+          node -e "
+          const fs = require('fs');
+          const path = require('path');
+          const html = fs.readFileSync('../backend/build/index.html', 'utf8');
+          const refs = [...html.matchAll(/(?:src|href)=\"(\/assets\/[^\"]+)\"/g)].map(m => m[1]);
+          if (refs.length === 0) { console.error('No /assets/* refs in index.html'); process.exit(1); }
+          const missing = refs.filter(r => !fs.existsSync(path.join('../backend/build', r)));
+          if (missing.length > 0) { console.error('Missing build assets: ' + missing.join(', ')); process.exit(1); }
+          console.log('Build consistent: ' + refs.join(', '));
+          "
+
       - name: Commit frontend build into backend
         if: success()
         working-directory: .
