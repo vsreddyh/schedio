@@ -32,16 +32,32 @@ jobs:
         run: npm run build
 
       - name: Verify build consistency
+        # Smoke test, honestly scoped: fails if this build emitted refs it did
+        # not write (partial/failed emit), or if the staged commit would not
+        # capture the whole build. It cannot check the deployed files — deploy
+        # skew is guarded by stable bundle names + no-cache headers instead.
         run: |
           node -e "
           const fs = require('fs');
           const path = require('path');
-          const html = fs.readFileSync('../backend/build/index.html', 'utf8');
-          const refs = [...html.matchAll(/(?:src|href)=\"(\/assets\/[^\"]+)\"/g)].map(m => m[1]);
-          if (refs.length === 0) { console.error('No /assets/* refs in index.html'); process.exit(1); }
-          const missing = refs.filter(r => !fs.existsSync(path.join('../backend/build', r)));
-          if (missing.length > 0) { console.error('Missing build assets: ' + missing.join(', ')); process.exit(1); }
-          console.log('Build consistent: ' + refs.join(', '));
+          const { execSync } = require('child_process');
+          const build = '../backend/build';
+          const html = fs.readFileSync(path.join(build, 'index.html'), 'utf8');
+          const refs = new Set();
+          for (const m of html.matchAll(/(?:src|href)=[\"'](\/[^\"']+)[\"']/g)) refs.add(m[1]);
+          for (const css of fs.readdirSync(path.join(build, 'assets')).filter(f => f.endsWith('.css'))) {
+            const body = fs.readFileSync(path.join(build, 'assets', css), 'utf8');
+            for (const m of body.matchAll(/url\((\/[^)]+)\)/g)) refs.add(m[1].split('?')[0]);
+          }
+          if (refs.size === 0) { console.error('No static refs in index.html'); process.exit(1); }
+          const missing = [...refs].filter(r => !fs.existsSync(path.join(build, r)));
+          if (missing.length > 0) { console.error('Build emitted refs it did not write: ' + missing.join(', ')); process.exit(1); }
+          console.log('On-disk build consistent: ' + [...refs].join(', '));
+          execSync('git add ../backend/build', { stdio: 'inherit' });
+          const out = execSync('git status --porcelain -- ../backend/build', { encoding: 'utf8' });
+          const partial = out.split('\n').filter(l => l && l[1] !== ' ');
+          if (partial.length > 0) { console.error('Staged commit would miss build changes:\n' + partial.join('\n')); process.exit(1); }
+          console.log('Staged commit captures the whole build.');
           "
 
       - name: Commit frontend build into backend

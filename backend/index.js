@@ -110,18 +110,23 @@ app.use(
   }),
 );
 if (process.env.NODE_ENV === "production") {
-  app.use(express.static(path.join(__dirname, "./build")));
+  app.use(
+    express.static(path.join(__dirname, "./build"), {
+      // index.html and the boot bundle revalidate on every load: the stable
+      // bundle filename (see frontend/vite.config.js) trades unique URLs for
+      // revalidation, so say so explicitly instead of relying on defaults.
+      // Everything else (images, manifest) keeps Express defaults.
+      setHeaders: (res, filePath) => {
+        if (
+          filePath.endsWith(`${path.sep}index.html`) ||
+          filePath.includes(`${path.sep}assets${path.sep}`)
+        ) {
+          res.setHeader("Cache-Control", "no-cache");
+        }
+      },
+    }),
+  );
 }
-
-// Missing static assets must never fall through to the SPA shell below: a
-// 200 index.html for a missing /assets/* bundle boots React on an HTML
-// document -> blank page with no error signal (this masked the Dec 2026 prod
-// outage, where index.html referenced a bundle absent from the deployed
-// files). express.static passes misses onward, so anything reaching here is
-// genuinely absent: fail loud with a 404 instead.
-app.use("/assets", (req, res) => {
-  res.status(404).type("text/plain").send("Static asset not found");
-});
 
 app.use(bodyParser.json({ limit: "50mb" })); //limit limits the data which can be uploaded to server.js from frontend
 const store = new MongoDBStore({
@@ -307,6 +312,24 @@ app.get("/checksessionexpiry", async (req, res) => {
     res.status(500).json({ error: "Failed to check session" });
   }
 });
+
+// Missing files must never fall through to the SPA shell below: a 200
+// index.html for a missing bundle (or theme-init.js, favicon, manifest)
+// boots a blank page or throws `Unexpected token '<'` with no useful signal
+// (this masked the Dec 2026 prod outage). express.static passes misses
+// onward, so in production anything with a file extension reaching here is
+// genuinely absent: fail loud with a 404. Scoped to extensions and placed
+// after the /en handlers, so extensionless SPA routes and the /en JSON 404
+// above are untouched. Production-only: in dev the static mount never runs,
+// so this guard would mislabel every static hit.
+if (process.env.NODE_ENV === "production") {
+  app.get(
+    /\.(js|css|png|jpg|jpeg|gif|svg|ico|json|webmanifest|woff2?|ttf|map)$/,
+    (req, res) => {
+      res.status(404).type("text/plain").send("Static file not found");
+    },
+  );
+}
 
 app.get(/.*/, function (req, res) {
   if (process.env.NODE_ENV === "production") {
