@@ -50,11 +50,17 @@ jobs:
             for (const m of html.matchAll(/(?:src|href)=[\"'](\/[^\"'?]+)/g)) refs.add(m[1]);
             return refs;
           };
-          const html = fs.readFileSync(path.join(build, 'index.html'), 'utf8');
-          const refs = collect(html);
-          for (const css of fs.readdirSync(path.join(build, 'assets')).filter(f => f.endsWith('.css'))) {
-            const body = fs.readFileSync(path.join(build, 'assets', css), 'utf8');
+          const collectCss = (body) => {
+            const refs = new Set();
             for (const m of body.matchAll(/url\(\s*[\"']?(\/[^)\"']+)[\"']?\s*\)/g)) refs.add(m[1].split('?')[0]);
+            return refs;
+          };
+          const html = fs.readFileSync(path.join(build, 'index.html'), 'utf8');
+          const cssFiles = fs.readdirSync(path.join(build, 'assets')).filter(f => f.endsWith('.css'));
+          const refs = collect(html);
+          for (const css of cssFiles) {
+            const body = fs.readFileSync(path.join(build, 'assets', css), 'utf8');
+            for (const r of collectCss(body)) refs.add(r);
           }
           if (refs.size === 0) { console.error('No static refs in index.html'); process.exit(1); }
           const missing = [...refs].filter(r => !fs.existsSync(path.join(build, r)));
@@ -62,7 +68,14 @@ jobs:
           console.log('On-disk build consistent: ' + [...refs].join(', '));
           execSync('git add ../backend/build', { stdio: 'inherit' });
           const stagedHtml = execSync('git show :backend/build/index.html', { encoding: 'utf8' });
-          const unstaged = [...collect(stagedHtml)].filter(r => {
+          const stagedRefs = collect(stagedHtml);
+          for (const css of cssFiles) {
+            let body;
+            try { body = execSync('git show :backend/build/assets/' + css, { encoding: 'utf8' }); }
+            catch { console.error('Staged commit misses build file: /assets/' + css); process.exit(1); }
+            for (const r of collectCss(body)) stagedRefs.add(r);
+          }
+          const unstaged = [...stagedRefs].filter(r => {
             try { execSync('git cat-file -e :backend/build' + r, { stdio: 'ignore' }); return false; }
             catch { return true; }
           });

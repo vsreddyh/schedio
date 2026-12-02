@@ -328,12 +328,12 @@ app.get("/checksessionexpiry", async (req, res) => {
 // restores the file and blank the page again.
 //
 // Scoping: any dotted last segment 404s UNLESS it sits under a known SPA
-// route prefix. Dotted SPA deep links (/Check-email/:mailid emails,
-// /set-password/:token JWTs, /showFiles/:ids, college-signup/forgot-password
-// :errorMessage) are always nested, while every static file in backend/build
-// (/assets/*, root files, /domains/*, /tech/*) is dotted — so the only shapes
-// that reach the shell are extensionless SPA routes and the listed SPA
-// prefixes. A previous revision matched static shapes instead and missed
+// route prefix — every route with a free-form param is listed
+// (/Check-email/:mailid, /set-password/:token, /showFiles/:ids, and the
+// :errorMessage routes: signup, hrsignup, college-signup, forgot-password).
+// Every static file in backend/build (/assets/*, root files, /domains/*,
+// /tech/*) is dotted, so the only shapes that reach the shell are
+// extensionless SPA routes and the listed SPA prefixes. A previous revision matched static shapes instead and missed
 // nested dirs; a revision before that matched any dotted path and broke
 // signup-email + password-reset links. If a future SPA route puts a dot in a
 // nested segment under a NEW prefix, add it here. Placed after the /en
@@ -349,6 +349,8 @@ if (process.env.NODE_ENV === "production") {
     "hrmain",
     "clgmain",
     "main",
+    "signup",
+    "hrsignup",
   ]);
   app.get(/\.[^/]+$/, (req, res, next) => {
     if (SPA_PREFIXES.has(req.path.split("/")[1])) return next();
