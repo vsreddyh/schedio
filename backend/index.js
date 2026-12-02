@@ -5,6 +5,7 @@ const app = express();
 const cors = require("cors");
 const session = require("express-session");
 const bodyParser = require("body-parser");
+const rateLimit = require("express-rate-limit");
 const approute = require("./route.js");
 var MongoDBStore = require("connect-mongodb-session")(session);
 const port = process.env.BACKEND_PORT || 3001;
@@ -109,8 +110,55 @@ app.use(
     referrerPolicy: { policy: "strict-origin-when-cross-origin" },
   }),
 );
+
+// Per-IP throttle on the routes that serve the SPA shell (CodeQL
+// js/missing-rate-limiting, alerts #135/#153). /index.html is counted by the
+// pre-static gate below, before static serves it (a limiter behind the
+// responder is dead code — same trap as GET / before index:false). GET / and
+// the fallback are counted at their routes further below — which run AFTER
+// the session middleware, so this sheds sendFile/edge floods, not the
+// session-store read itself (stated honestly: moving it before session would
+// also throttle the /en API sharing these code paths). These handlers do no
+// DB work of their own, and the budget is generous: 600 req/min per IP per
+// process, so normal browsing — including many users behind one shared IP —
+// never notices. Same per-process best-effort model as the count/auth
+// limiters in route.js (trust proxy=1 in production, so req.ip is safe to
+// key on).
+const pageLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+// Exact-path gate BEFORE static: static would otherwise serve this existing
+// file first and the count would never happen.
+app.get("/index.html", pageLimiter, (req, res, next) => next());
+
 if (process.env.NODE_ENV === "production") {
-  app.use(express.static(path.join(__dirname, "./build")));
+  app.use(
+    express.static(path.join(__dirname, "./build"), {
+      // index:false so GET / falls through to the throttled route below
+      // instead of being served (uncounted) by static. /index.html itself is
+      // still served here as a file — counted by the pre-static gate above.
+      index: false,
+      // Stable boot-bundle name trades unique URLs for revalidation, so be
+      // explicit: index.html and the boot bundle revalidate every load.
+      // Other hashed assets (name-HASH.ext) are immutable for a year; the
+      // rest keeps Express defaults. See frontend/vite.config.js.
+      setHeaders: (res, filePath) => {
+        const base = path.basename(filePath);
+        const inAssets = filePath.includes(`${path.sep}assets${path.sep}`);
+        if (base === "index.html" || (inAssets && base === "index.js")) {
+          res.setHeader("Cache-Control", "no-cache");
+        } else if (inAssets && /-[0-9A-Za-z]{6,}\.[^.]+$/.test(base)) {
+          res.setHeader(
+            "Cache-Control",
+            "public, max-age=31536000, immutable",
+          );
+        }
+      },
+    }),
+  );
 }
 
 app.use(bodyParser.json({ limit: "50mb" })); //limit limits the data which can be uploaded to server.js from frontend
@@ -262,9 +310,14 @@ app.use((req, res, next) => {
   }
 });
 
-app.get("/", (req, res) => {
+// pageLimiter is defined near the static mount above: /index.html is counted
+// pre-static, while GET / and the fallback below are counted at their routes
+// (after session — see the honest ordering note up there).
+app.get("/", pageLimiter, (req, res) => {
   if (process.env.NODE_ENV === "production") {
-    res.sendFile(path.join(__dirname, "./build", "index.html"));
+    res.sendFile(path.join(__dirname, "./build", "index.html"), {
+      headers: { "Cache-Control": "no-cache" },
+    });
   } else {
     res.json({ status: "ok" });
   }
@@ -298,9 +351,54 @@ app.get("/checksessionexpiry", async (req, res) => {
   }
 });
 
-app.get(/.*/, function (req, res) {
+// Missing static files must never fall through to the SPA shell below: a
+// 200 index.html for a missing bundle (or image, icon, manifest) boots a
+// blank page or throws `Unexpected token '<'` with no useful signal (this
+// masked the Dec 2026 prod outage). express.static passes misses onward, so
+// a miss here is genuinely absent: fail loud with a 404. no-store, not just
+// 404: a cached 404 for the boot bundle would outlive the deploy that
+// restores the file and blank the page again.
+//
+// Scoping: any dotted last segment 404s UNLESS it sits under a known SPA
+// route prefix — every route with a free-form param is listed
+// (/Check-email/:mailid, /set-password/:token, /showFiles/:ids, and the
+// :errorMessage routes: signup, hrsignup, college-signup, forgot-password).
+// Every static file in backend/build (/assets/*, root files, /domains/*,
+// /tech/*) is dotted, so the only shapes that reach the shell are
+// extensionless SPA routes and the listed SPA prefixes. A previous revision matched static shapes instead and missed
+// nested dirs; a revision before that matched any dotted path and broke
+// signup-email + password-reset links. If a future SPA route puts a dot in a
+// nested segment under a NEW prefix, add it here. Placed after the /en
+// handlers, so the /en JSON 404 above is untouched. Production-only: in dev
+// the static mount never runs, so this guard would mislabel every hit.
+if (process.env.NODE_ENV === "production") {
+  const SPA_PREFIXES = new Set([
+    "Check-email",
+    "college-signup",
+    "forgot-password",
+    "set-password",
+    "showFiles",
+    "hrmain",
+    "clgmain",
+    "main",
+    "signup",
+    "hrsignup",
+  ]);
+  app.get(/\.[^/]+$/, (req, res, next) => {
+    if (SPA_PREFIXES.has(req.path.split("/")[1])) return next();
+    res
+      .status(404)
+      .set("Cache-Control", "no-store")
+      .type("text/plain")
+      .send("Static file not found");
+  });
+}
+
+app.get(/.*/, pageLimiter, function (req, res) {
   if (process.env.NODE_ENV === "production") {
-    res.sendFile(path.resolve(__dirname, "./build", "index.html"));
+    res.sendFile(path.resolve(__dirname, "./build", "index.html"), {
+      headers: { "Cache-Control": "no-cache" },
+    });
   } else {
     res.status(404).send("This route does not exist");
   }

@@ -31,6 +31,58 @@ jobs:
           VITE_BACKEND_URL: ${{ secrets.VITE_BACKEND_URL }}
         run: npm run build
 
+      - name: Verify build consistency
+        # Fails if this build's HTML/CSS absolute refs are missing on disk
+        # (partial/failed emit) or missing from the staged commit (ignored or
+        # partially-added output — git add silently skips ignored files, so
+        # the staged index, not just the worktree, is checked). Scoped to
+        # HTML src|href + CSS url() refs; manifest icons, JS-internal refs and
+        # the deployed files are not covered. Deploy skew is guarded by
+        # stable names + no-cache headers instead.
+        run: |
+          node -e "
+          const fs = require('fs');
+          const path = require('path');
+          const { execSync } = require('child_process');
+          const build = '../backend/build';
+          const collect = (html) => {
+            const refs = new Set();
+            for (const m of html.matchAll(/(?:src|href)=[\"'](\/[^\"'?]+)/g)) refs.add(m[1]);
+            return refs;
+          };
+          const collectCss = (body) => {
+            const refs = new Set();
+            for (const m of body.matchAll(/url\(\s*[\"']?(\/[^)\"']+)[\"']?\s*\)/g)) refs.add(m[1].split('?')[0]);
+            return refs;
+          };
+          const html = fs.readFileSync(path.join(build, 'index.html'), 'utf8');
+          const cssFiles = fs.readdirSync(path.join(build, 'assets')).filter(f => f.endsWith('.css'));
+          const refs = collect(html);
+          for (const css of cssFiles) {
+            const body = fs.readFileSync(path.join(build, 'assets', css), 'utf8');
+            for (const r of collectCss(body)) refs.add(r);
+          }
+          if (refs.size === 0) { console.error('No static refs in index.html'); process.exit(1); }
+          const missing = [...refs].filter(r => !fs.existsSync(path.join(build, r)));
+          if (missing.length > 0) { console.error('Build emitted refs it did not write: ' + missing.join(', ')); process.exit(1); }
+          console.log('On-disk build consistent: ' + [...refs].join(', '));
+          execSync('git add ../backend/build', { stdio: 'inherit' });
+          const stagedHtml = execSync('git show :backend/build/index.html', { encoding: 'utf8' });
+          const stagedRefs = collect(stagedHtml);
+          for (const css of cssFiles) {
+            let body;
+            try { body = execSync('git show :backend/build/assets/' + css, { encoding: 'utf8' }); }
+            catch { console.error('Staged commit misses build file: /assets/' + css); process.exit(1); }
+            for (const r of collectCss(body)) stagedRefs.add(r);
+          }
+          const unstaged = [...stagedRefs].filter(r => {
+            try { execSync('git cat-file -e :backend/build' + r, { stdio: 'ignore' }); return false; }
+            catch { return true; }
+          });
+          if (unstaged.length > 0) { console.error('Staged commit misses build files: ' + unstaged.join(', ')); process.exit(1); }
+          console.log('Staged commit contains HTML src|href + CSS url() refs.');
+          "
+
       - name: Commit frontend build into backend
         if: success()
         working-directory: .
