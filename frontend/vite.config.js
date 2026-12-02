@@ -40,8 +40,9 @@ export default defineConfig({
     // name means any deployed index.html boots the bundle that is actually
     // deployed instead of a blank page. Trade-off, stated honestly: this
     // relies on revalidation rather than unique URLs, so the server sends
-    // `Cache-Control: no-cache` for index.html and /assets/* (see
-    // backend/index.js). Non-JS assets keep hashes. chunkFileNames is left at
+    // `Cache-Control: no-cache` for index.html and the boot bundle, and
+    // `immutable` for other hashed assets (see backend/index.js). Non-JS
+    // assets keep hashes. chunkFileNames is left at
     // the default on purpose: pinning it would make a future dynamic import()
     // emit colliding filenames.
     rollupOptions: {

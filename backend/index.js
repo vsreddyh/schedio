@@ -112,16 +112,20 @@ app.use(
 if (process.env.NODE_ENV === "production") {
   app.use(
     express.static(path.join(__dirname, "./build"), {
-      // index.html and the boot bundle revalidate on every load: the stable
-      // bundle filename (see frontend/vite.config.js) trades unique URLs for
-      // revalidation, so say so explicitly instead of relying on defaults.
-      // Everything else (images, manifest) keeps Express defaults.
+      // Stable boot-bundle name trades unique URLs for revalidation, so be
+      // explicit: index.html and the boot bundle revalidate every load.
+      // Other hashed assets (name-HASH.ext) are immutable for a year; the
+      // rest keeps Express defaults. See frontend/vite.config.js.
       setHeaders: (res, filePath) => {
-        if (
-          filePath.endsWith(`${path.sep}index.html`) ||
-          filePath.includes(`${path.sep}assets${path.sep}`)
-        ) {
+        const base = path.basename(filePath);
+        const inAssets = filePath.includes(`${path.sep}assets${path.sep}`);
+        if (base === "index.html" || (inAssets && base === "index.js")) {
           res.setHeader("Cache-Control", "no-cache");
+        } else if (inAssets && /-[0-9A-Za-z]{6,}\.[^.]+$/.test(base)) {
+          res.setHeader(
+            "Cache-Control",
+            "public, max-age=31536000, immutable",
+          );
         }
       },
     }),
@@ -279,7 +283,9 @@ app.use((req, res, next) => {
 
 app.get("/", (req, res) => {
   if (process.env.NODE_ENV === "production") {
-    res.sendFile(path.join(__dirname, "./build", "index.html"));
+    res.sendFile(path.join(__dirname, "./build", "index.html"), {
+      headers: { "Cache-Control": "no-cache" },
+    });
   } else {
     res.json({ status: "ok" });
   }
@@ -314,26 +320,31 @@ app.get("/checksessionexpiry", async (req, res) => {
 });
 
 // Missing files must never fall through to the SPA shell below: a 200
-// index.html for a missing bundle (or theme-init.js, favicon, manifest)
-// boots a blank page or throws `Unexpected token '<'` with no useful signal
-// (this masked the Dec 2026 prod outage). express.static passes misses
-// onward, so in production anything with a file extension reaching here is
-// genuinely absent: fail loud with a 404. Scoped to extensions and placed
-// after the /en handlers, so extensionless SPA routes and the /en JSON 404
-// above are untouched. Production-only: in dev the static mount never runs,
-// so this guard would mislabel every static hit.
+// index.html for a missing bundle (or theme-init.js, favicon, manifest,
+// robots.txt) boots a blank page or throws `Unexpected token '<'` with no
+// useful signal (this masked the Dec 2026 prod outage). express.static passes
+// misses onward, so in production anything that looks like a file (true
+// extension check, not an allow-list) reaching here is genuinely absent: fail
+// loud with a 404. no-store, not just 404: a cached 404 for the boot bundle
+// would outlive the deploy that restores the file and blank the page again.
+// Placed after the /en handlers, so extensionless SPA routes and the /en JSON
+// 404 above are untouched. Production-only: in dev the static mount never
+// runs, so this guard would mislabel every static hit.
 if (process.env.NODE_ENV === "production") {
-  app.get(
-    /\.(js|css|png|jpg|jpeg|gif|svg|ico|json|webmanifest|woff2?|ttf|map)$/,
-    (req, res) => {
-      res.status(404).type("text/plain").send("Static file not found");
-    },
-  );
+  app.get(/\.[^/]+$/, (req, res) => {
+    res
+      .status(404)
+      .set("Cache-Control", "no-store")
+      .type("text/plain")
+      .send("Static file not found");
+  });
 }
 
 app.get(/.*/, function (req, res) {
   if (process.env.NODE_ENV === "production") {
-    res.sendFile(path.resolve(__dirname, "./build", "index.html"));
+    res.sendFile(path.resolve(__dirname, "./build", "index.html"), {
+      headers: { "Cache-Control": "no-cache" },
+    });
   } else {
     res.status(404).send("This route does not exist");
   }
