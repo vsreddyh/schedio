@@ -5,6 +5,7 @@ const app = express();
 const cors = require("cors");
 const session = require("express-session");
 const bodyParser = require("body-parser");
+const rateLimit = require("express-rate-limit");
 const approute = require("./route.js");
 var MongoDBStore = require("connect-mongodb-session")(session);
 const port = process.env.BACKEND_PORT || 3001;
@@ -281,7 +282,22 @@ app.use((req, res, next) => {
   }
 });
 
-app.get("/", (req, res) => {
+// Per-IP throttle on the two routes that serve the SPA shell (CodeQL
+// js/missing-rate-limiting, alerts #135/#153). These handlers do no DB work
+// (static sendFile), so the budget is generous: 600 req/min per IP per
+// process rejects floods while normal browsing — including many users behind
+// one shared IP — never notices. Same per-process best-effort model as the
+// count/auth limiters in route.js (trust proxy=1 in production, so req.ip is
+// safe to key on); precise per-account enforcement is unnecessary here
+// because there is nothing to protect beyond cheap bytes.
+const pageLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+app.get("/", pageLimiter, (req, res) => {
   if (process.env.NODE_ENV === "production") {
     res.sendFile(path.join(__dirname, "./build", "index.html"), {
       headers: { "Cache-Control": "no-cache" },
@@ -362,7 +378,7 @@ if (process.env.NODE_ENV === "production") {
   });
 }
 
-app.get(/.*/, function (req, res) {
+app.get(/.*/, pageLimiter, function (req, res) {
   if (process.env.NODE_ENV === "production") {
     res.sendFile(path.resolve(__dirname, "./build", "index.html"), {
       headers: { "Cache-Control": "no-cache" },
