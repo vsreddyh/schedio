@@ -319,19 +319,27 @@ app.get("/checksessionexpiry", async (req, res) => {
   }
 });
 
-// Missing files must never fall through to the SPA shell below: a 200
-// index.html for a missing bundle (or theme-init.js, favicon, manifest,
+// Missing static files must never fall through to the SPA shell below: a
+// 200 index.html for a missing bundle (or theme-init.js, favicon, manifest,
 // robots.txt) boots a blank page or throws `Unexpected token '<'` with no
 // useful signal (this masked the Dec 2026 prod outage). express.static passes
-// misses onward, so in production anything that looks like a file (true
-// extension check, not an allow-list) reaching here is genuinely absent: fail
-// loud with a 404. no-store, not just 404: a cached 404 for the boot bundle
-// would outlive the deploy that restores the file and blank the page again.
-// Placed after the /en handlers, so extensionless SPA routes and the /en JSON
-// 404 above are untouched. Production-only: in dev the static mount never
-// runs, so this guard would mislabel every static hit.
+// misses onward, so a miss here is genuinely absent: fail loud with a 404.
+// no-store, not just 404: a cached 404 for the boot bundle would outlive the
+// deploy that restores the file and blank the page again.
+//
+// Scoping is structural, not an allow-list: only /assets/* misses and
+// single-segment names containing a dot. Every file in backend/build is one
+// of those two shapes, and no single-segment SPA route contains a dot —
+// dotted SPA routes (/Check-email/:mailid emails, /set-password/:token JWTs,
+// /showFiles/:ids) are multi-segment, never match this handler, and always
+// reach the SPA shell (a previous revision matched any dotted path and broke
+// signup-email + password-reset deep links). Placed after the /en handlers,
+// so the /en JSON 404 above is untouched. Production-only: in dev the static
+// mount never runs, so this guard would mislabel every static hit.
 if (process.env.NODE_ENV === "production") {
-  app.get(/\.[^/]+$/, (req, res) => {
+  app.get(/^\/([^/]+|assets\/.*)$/, (req, res, next) => {
+    const rel = req.path.slice(1);
+    if (!rel.startsWith("assets/") && !rel.includes(".")) return next();
     res
       .status(404)
       .set("Cache-Control", "no-store")

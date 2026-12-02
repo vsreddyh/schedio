@@ -32,11 +32,13 @@ jobs:
         run: npm run build
 
       - name: Verify build consistency
-        # Fails if this build's refs are missing on disk (partial/failed
-        # emit) or missing from the staged commit (ignored or partially-added
-        # output — git add silently skips ignored files, so the staged index,
-        # not just the worktree, is checked). Cannot check the deployed files:
-        # deploy skew is guarded by stable names + no-cache headers instead.
+        # Fails if this build's HTML/CSS absolute refs are missing on disk
+        # (partial/failed emit) or missing from the staged commit (ignored or
+        # partially-added output — git add silently skips ignored files, so
+        # the staged index, not just the worktree, is checked). Scoped to
+        # HTML src|href + CSS url() refs; manifest icons, JS-internal refs and
+        # the deployed files are not covered. Deploy skew is guarded by
+        # stable names + no-cache headers instead.
         run: |
           node -e "
           const fs = require('fs');
@@ -45,7 +47,7 @@ jobs:
           const build = '../backend/build';
           const collect = (html) => {
             const refs = new Set();
-            for (const m of html.matchAll(/(?:src|href)=[\"'](\/[^\"']+)[\"']/g)) refs.add(m[1]);
+            for (const m of html.matchAll(/(?:src|href)=[\"'](\/[^\"'?]+)/g)) refs.add(m[1]);
             return refs;
           };
           const html = fs.readFileSync(path.join(build, 'index.html'), 'utf8');
