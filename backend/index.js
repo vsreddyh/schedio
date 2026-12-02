@@ -320,26 +320,38 @@ app.get("/checksessionexpiry", async (req, res) => {
 });
 
 // Missing static files must never fall through to the SPA shell below: a
-// 200 index.html for a missing bundle (or theme-init.js, favicon, manifest,
-// robots.txt) boots a blank page or throws `Unexpected token '<'` with no
-// useful signal (this masked the Dec 2026 prod outage). express.static passes
-// misses onward, so a miss here is genuinely absent: fail loud with a 404.
-// no-store, not just 404: a cached 404 for the boot bundle would outlive the
-// deploy that restores the file and blank the page again.
+// 200 index.html for a missing bundle (or image, icon, manifest) boots a
+// blank page or throws `Unexpected token '<'` with no useful signal (this
+// masked the Dec 2026 prod outage). express.static passes misses onward, so
+// a miss here is genuinely absent: fail loud with a 404. no-store, not just
+// 404: a cached 404 for the boot bundle would outlive the deploy that
+// restores the file and blank the page again.
 //
-// Scoping is structural, not an allow-list: only /assets/* misses and
-// single-segment names containing a dot. Every file in backend/build is one
-// of those two shapes, and no single-segment SPA route contains a dot —
-// dotted SPA routes (/Check-email/:mailid emails, /set-password/:token JWTs,
-// /showFiles/:ids) are multi-segment, never match this handler, and always
-// reach the SPA shell (a previous revision matched any dotted path and broke
-// signup-email + password-reset deep links). Placed after the /en handlers,
-// so the /en JSON 404 above is untouched. Production-only: in dev the static
-// mount never runs, so this guard would mislabel every static hit.
+// Scoping: any dotted last segment 404s UNLESS it sits under a known SPA
+// route prefix. Dotted SPA deep links (/Check-email/:mailid emails,
+// /set-password/:token JWTs, /showFiles/:ids, college-signup/forgot-password
+// :errorMessage) are always nested, while every static file in backend/build
+// (/assets/*, root files, /domains/*, /tech/*) is dotted — so the only shapes
+// that reach the shell are extensionless SPA routes and the listed SPA
+// prefixes. A previous revision matched static shapes instead and missed
+// nested dirs; a revision before that matched any dotted path and broke
+// signup-email + password-reset links. If a future SPA route puts a dot in a
+// nested segment under a NEW prefix, add it here. Placed after the /en
+// handlers, so the /en JSON 404 above is untouched. Production-only: in dev
+// the static mount never runs, so this guard would mislabel every hit.
 if (process.env.NODE_ENV === "production") {
-  app.get(/^\/([^/]+|assets\/.*)$/, (req, res, next) => {
-    const rel = req.path.slice(1);
-    if (!rel.startsWith("assets/") && !rel.includes(".")) return next();
+  const SPA_PREFIXES = new Set([
+    "Check-email",
+    "college-signup",
+    "forgot-password",
+    "set-password",
+    "showFiles",
+    "hrmain",
+    "clgmain",
+    "main",
+  ]);
+  app.get(/\.[^/]+$/, (req, res, next) => {
+    if (SPA_PREFIXES.has(req.path.split("/")[1])) return next();
     res
       .status(404)
       .set("Cache-Control", "no-store")

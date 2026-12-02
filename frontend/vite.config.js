@@ -41,8 +41,10 @@ export default defineConfig({
     // deployed instead of a blank page. Trade-off, stated honestly: this
     // relies on revalidation rather than unique URLs, so the server sends
     // `Cache-Control: no-cache` for index.html and the boot bundle, and
-    // `immutable` for other hashed assets (see backend/index.js). Non-JS
-    // assets keep hashes. chunkFileNames is left at
+    // `immutable` for other hashed assets (see backend/index.js). Bundled
+    // non-JS assets keep hashes; `public/` files are copied unhashed and rely
+    // on revalidation like everything else under Express defaults.
+    // chunkFileNames is left at
     // the default on purpose: pinning it would make a future dynamic import()
     // emit colliding filenames.
     rollupOptions: {

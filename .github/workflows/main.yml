@@ -67,7 +67,7 @@ jobs:
             catch { return true; }
           });
           if (unstaged.length > 0) { console.error('Staged commit misses build files: ' + unstaged.join(', ')); process.exit(1); }
-          console.log('Staged commit contains every referenced file.');
+          console.log('Staged commit contains HTML src|href + CSS url() refs.');
           "
 
       - name: Commit frontend build into backend
