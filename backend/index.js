@@ -110,9 +110,37 @@ app.use(
     referrerPolicy: { policy: "strict-origin-when-cross-origin" },
   }),
 );
+
+// Per-IP throttle on the routes that serve the SPA shell (CodeQL
+// js/missing-rate-limiting, alerts #135/#153). /index.html is counted by the
+// pre-static gate below, before static serves it (a limiter behind the
+// responder is dead code — same trap as GET / before index:false). GET / and
+// the fallback are counted at their routes further below — which run AFTER
+// the session middleware, so this sheds sendFile/edge floods, not the
+// session-store read itself (stated honestly: moving it before session would
+// also throttle the /en API sharing these code paths). These handlers do no
+// DB work of their own, and the budget is generous: 600 req/min per IP per
+// process, so normal browsing — including many users behind one shared IP —
+// never notices. Same per-process best-effort model as the count/auth
+// limiters in route.js (trust proxy=1 in production, so req.ip is safe to
+// key on).
+const pageLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+// Exact-path gate BEFORE static: static would otherwise serve this existing
+// file first and the count would never happen.
+app.get("/index.html", pageLimiter, (req, res, next) => next());
+
 if (process.env.NODE_ENV === "production") {
   app.use(
     express.static(path.join(__dirname, "./build"), {
+      // index:false so GET / falls through to the throttled route below
+      // instead of being served (uncounted) by static. /index.html itself is
+      // still served here as a file — counted by the pre-static gate above.
+      index: false,
       // Stable boot-bundle name trades unique URLs for revalidation, so be
       // explicit: index.html and the boot bundle revalidate every load.
       // Other hashed assets (name-HASH.ext) are immutable for a year; the
@@ -282,21 +310,9 @@ app.use((req, res, next) => {
   }
 });
 
-// Per-IP throttle on the two routes that serve the SPA shell (CodeQL
-// js/missing-rate-limiting, alerts #135/#153). These handlers do no DB work
-// (static sendFile), so the budget is generous: 600 req/min per IP per
-// process rejects floods while normal browsing — including many users behind
-// one shared IP — never notices. Same per-process best-effort model as the
-// count/auth limiters in route.js (trust proxy=1 in production, so req.ip is
-// safe to key on); precise per-account enforcement is unnecessary here
-// because there is nothing to protect beyond cheap bytes.
-const pageLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 600,
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
+// pageLimiter is defined near the static mount above: /index.html is counted
+// pre-static, while GET / and the fallback below are counted at their routes
+// (after session — see the honest ordering note up there).
 app.get("/", pageLimiter, (req, res) => {
   if (process.env.NODE_ENV === "production") {
     res.sendFile(path.join(__dirname, "./build", "index.html"), {
