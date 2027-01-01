@@ -2,3 +2,6 @@
 /.env.development
 /.env.production
 backups/
+
+# Frontend env (localhost backend URLs only; keep untracked)
+frontend/.env
