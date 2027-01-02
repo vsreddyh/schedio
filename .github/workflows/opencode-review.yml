@@ -90,7 +90,7 @@ jobs:
             echo '=== PR DIFF ==='
             WARN="$RUNNER_TEMP/warnings.txt" awk '{ n++ } n <= 10000 { print } END { if (n > 10000) { print "[PR DIFF TRUNCATED]"; print "::warning::PR diff truncated at 10000 lines" >> ENVIRON["WARN"] } }' "$RUNNER_TEMP/full.diff"
           } > "$RUNNER_TEMP/diff.txt"
-          LC_ALL=C WARN="$RUNNER_TEMP/warnings.txt" awk 'BEGIN { max= 75000; n = 0 }
+          LC_ALL=C WARN="$RUNNER_TEMP/warnings.txt" awk 'BEGIN { max= 40000; n = 0 }
             n + length($0) + 1 <= max { print; n += length($0) + 1; next }
             { print "[DIFF TRUNCATED]"; print "::warning::PR diff truncated at 75000 bytes" >> ENVIRON["WARN"]; exit }' "$RUNNER_TEMP/diff.txt" > "$RUNNER_TEMP/diff_capped.txt"
           cat "$RUNNER_TEMP/docs_capped.txt" "$RUNNER_TEMP/diff_capped.txt" > "$RUNNER_TEMP/context.txt"
